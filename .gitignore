@@ -1,0 +1,26 @@
+# Datasets - large, licensed, re-downloadable. The notebook catalogs them
+# into phase1_outputs/image_catalog.csv instead of storing the images here.
+Dataset/
+*.csv
+!**/*.csv
+
+# Notebook / training outputs - regenerated on every run
+phase1_outputs/
+approach1_outputs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Environments / IDE
+.ipynb_checkpoints/
+.claude/
+.cursor/
+
+# OS
+.DS_Store
+Thumbs.db
