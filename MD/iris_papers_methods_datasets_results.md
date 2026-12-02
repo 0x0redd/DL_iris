@@ -22,7 +22,7 @@ Summary of the papers in `MD/` (duplicate `paper_w_e2555a9f… (1).md` omitted; 
 | 12 | [e385b638](#12-nguyen-et-al--off-the-shelf-cnn--svm) | 2017 | Off-the-shelf CNN + SVM | AlexNet / VGG / Inception / ResNet / DenseNet + SVM | ND-CrossSensor-2013 (LG2200), CASIA-Iris-Thousand | DenseNet **98.7% / 98.8%** @ FAR=0.1% |
 | 13 | [ff77de0d](#13-omran--alshemmary--irisnet) | 2020 | Custom CNN | IRISNet (Conv + SoftMax) | IITD V1 | SoftMax **96.43%** (normalized), **97.32%** (original) |
 | 14 | [e2555a9f](#14-yin-et-al--survey-deep-learning-for-iris) | 2023 | Survey | Review of ~120 DL iris papers | Many (catalogued in survey) | N/A (survey) |
-| 15 | [Li et al. — Faster R-CNN segmentation](#15-li-et-al--faster-r-cnn--gmm-iris-segmentation) | 2019 | Segmentation (DL + classical) | 6-layer Faster R-CNN + GMM + MIGREP | CASIA-Iris-Thousand | Both boundaries **95.49%**; ~**0.06 s**/eye |
+| 15 | [Li et al. 2019](#15-li-et-al--faster-r-cnn--gmm-iris-segmentation) | 2019 | Segmentation only | Faster R-CNN eye box + GMM pupil + MIGREP limbus | CASIA-Iris-Thousand | Both bounds **95.49%** (q ≥ 0.9); **0.06 s**/eye |
 
 \*Journal year as printed on the paper.
 
@@ -221,10 +221,10 @@ Summary of the papers in `MD/` (duplicate `paper_w_e2555a9f… (1).md` omitted; 
 
 | | |
 |---|---|
-| **Methods** | Shallow Faster R-CNN (Model I: 5×5 then 3×3×3, input 120×160) locates the eye; GMM (9-D: coords, 5×5 median, 8 Gabor filters) fits the pupil; five-point circle fit; enhanced MIGREP + boundary-point selection for the limbus |
-| **Preprocessing** | Grayscale; resize for detection (results mapped back to full resolution); morphological grouping / fill / opening on the GMM mask |
-| **Datasets** | CASIA-Iris-Thousand (20,000 images, IKEMB-100). Train 6,000 L + 6,000 R; test 4,000 L + 4,000 R |
-| **Results** | Pupil **96.77%**, iris **98.32%**, both **95.49%** (vs 51.60% / 70.17% / 47.84% for [9]). Eye detector (Model I) precision/recall **0.9778 / 0.9805** at IoU 0.8. Segmentation ~**0.06 s**/eye (MATLAB, 3.4 GHz + GTX 1080). GMM trains in ~5 min; SVM alternative took >3 days and fit worse |
+| **Methods** | Shallow Faster R-CNN (chosen Model I: 5×5 conv then three 3×3 convs, 64 filters, input **120×160**, RoI 32×32, FC 128→2) finds the eye. GMM on a 9-D pixel vector (normalized coords, 5×5 median, eight 5×13 Gabor filters; σ=2, λ=5) fits the pupil inside that box. Pupil circle from five scan points. Limbus from enhanced MIGREP: ray lengths s1/s2 scale with the box, then a local-gradient point is kept only if its radius is within ε=2 of a reference radius |
+| **Preprocessing** | Grayscale. Detection runs on a downscaled image and the box is mapped back. GMM mask is cleaned by 8-connected grouping (>250 px, axis ratio <1.15), hole fill, and a 4×4 morphological opening. No rubber-sheet normalization and no identity matching in the experiments |
+| **Datasets** | CASIA-Iris-Thousand (1,000 subjects, 20,000 NIR images, IKEMB-100; many with glasses and specular reflection). Train 6,000 left + 6,000 right; test 4,000 + 4,000. Iris and pupil circles were labeled by hand |
+| **Results** | Segmentation score is the fraction of images with q ≥ **0.9**, where q is the mean radial intensity gap between a circle dilated and eroded by d (pupil d=10, limbus d=15, N=36 samples). A pass is meant to imply ≥ **0.5 IoU** with the label. Pupil **96.77%**, limbus **98.32%**, both **95.49%**, against **51.60% / 70.17% / 47.84%** for their earlier fixed-parameter MIGREP. Eye detector precision/recall **0.9778 / 0.9805** at IoU 0.8 (larger models C/D are ~0.99 but ~0.3 s). Full segmentation ~**0.06 s**/eye (MATLAB, 3.4 GHz + GTX 1080), about 1.87× faster than the VGG-16 segmenter in He et al. (0.112 s). GMM training ~5 min; an SVM pupil model took >3 days and fit worse |
 
 ---
 
@@ -269,8 +269,8 @@ Most recognition papers share a Daugman-style pipeline, with variations:
 
 1. **Acquisition** — near-IR or visible (UTIRIS) eye images  
 2. **Enhancement** — median blur, CLAHE / histogram EQ, contrast stretch  
-3. **Segmentation** — integro-differential operator, Circular Hough (+ Canny), OSIRIS, or learned masks  
-4. **Normalization** — rubber-sheet / polar unwrap to fixed size (e.g. 20×240, 30×360, 150×300)  
+3. **Segmentation** — integro-differential operator, Circular Hough (+ Canny), OSIRIS, or learned masks. Paper 15 is a segmenter: Faster R-CNN eye box, GMM pupil, radial-gradient limbus. It stops at the two circles  
+4. **Normalization** — rubber-sheet / polar unwrap to fixed size (e.g. 20×240, 30×360, 150×300). Paper 15 does not do this step  
 5. **Optional** — eyelid/eyelash masking, collarette crop, gray→RGB for pretrained CNNs, resize to network input (224 / 227 / 128)
 
 Papers that **skip or lighten** classical segmentation: end-to-end nets (8, parts of 3/4), and some transfer setups that feed whole or lightly cropped eyes.
@@ -280,5 +280,6 @@ Papers that **skip or lighten** classical segmentation: end-to-end nets (8, part
 ## Notes
 
 - Metrics are **not always comparable** (closed-set Acc vs Acc @ FAR=0.1% vs EER vs FRR/FAR). Prefer same-dataset, same-protocol comparisons.
+- Paper 15’s **95.49%** is a segmentation rate (both circles pass q ≥ 0.9), not an identification accuracy. Do not line it up with the recognition numbers above.
 - Reported near-100% Acc often uses small class counts or favorable splits; treat with care for large-gallery ID.
 - Source PDFs live in `pdf/`; MD text for several files still contains OCR artifacts.
