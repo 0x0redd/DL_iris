@@ -22,6 +22,7 @@ Summary of the papers in `MD/` (duplicate `paper_w_e2555a9f… (1).md` omitted; 
 | 12 | [e385b638](#12-nguyen-et-al--off-the-shelf-cnn--svm) | 2017 | Off-the-shelf CNN + SVM | AlexNet / VGG / Inception / ResNet / DenseNet + SVM | ND-CrossSensor-2013 (LG2200), CASIA-Iris-Thousand | DenseNet **98.7% / 98.8%** @ FAR=0.1% |
 | 13 | [ff77de0d](#13-omran--alshemmary--irisnet) | 2020 | Custom CNN | IRISNet (Conv + SoftMax) | IITD V1 | SoftMax **96.43%** (normalized), **97.32%** (original) |
 | 14 | [e2555a9f](#14-yin-et-al--survey-deep-learning-for-iris) | 2023 | Survey | Review of ~120 DL iris papers | Many (catalogued in survey) | N/A (survey) |
+| 15 | [Li et al. — Faster R-CNN segmentation](#15-li-et-al--faster-r-cnn--gmm-iris-segmentation) | 2019 | Segmentation (DL + classical) | 6-layer Faster R-CNN + GMM + MIGREP | CASIA-Iris-Thousand | Both boundaries **95.49%**; ~**0.06 s**/eye |
 
 \*Journal year as printed on the paper.
 
@@ -34,7 +35,7 @@ Summary of the papers in `MD/` (duplicate `paper_w_e2555a9f… (1).md` omitted; 
 | CASIA (generic / V1) | 1, 3, 4, 5, 10 |
 | CASIA-Iris-Interval / V3 Interval | 2, 5, 7, 9 |
 | CASIA-Iris-Twins-V3 | 2 |
-| CASIA-Iris-Thousand / V4 | 5, 7, 11, 12 |
+| CASIA-Iris-Thousand / V4 | 5, 7, 11, 12, 15 |
 | CASIA-Iris-Lamp | 6, 11 |
 | IIT Delhi (IITD) | 7, 8, 9, 13 |
 | MMU | 9 |
@@ -215,6 +216,18 @@ Summary of the papers in `MD/` (duplicate `paper_w_e2555a9f… (1).md` omitted; 
 
 ---
 
+### 15. Li et al. — Faster R-CNN + GMM iris segmentation
+**File:** `An_Efficient_and_Robust_Iris_Segmentation_Algorith.md`
+
+| | |
+|---|---|
+| **Methods** | Shallow Faster R-CNN (Model I: 5×5 then 3×3×3, input 120×160) locates the eye; GMM (9-D: coords, 5×5 median, 8 Gabor filters) fits the pupil; five-point circle fit; enhanced MIGREP + boundary-point selection for the limbus |
+| **Preprocessing** | Grayscale; resize for detection (results mapped back to full resolution); morphological grouping / fill / opening on the GMM mask |
+| **Datasets** | CASIA-Iris-Thousand (20,000 images, IKEMB-100). Train 6,000 L + 6,000 R; test 4,000 L + 4,000 R |
+| **Results** | Pupil **96.77%**, iris **98.32%**, both **95.49%** (vs 51.60% / 70.17% / 47.84% for [9]). Eye detector (Model I) precision/recall **0.9778 / 0.9805** at IoU 0.8. Segmentation ~**0.06 s**/eye (MATLAB, 3.4 GHz + GTX 1080). GMM trains in ~5 min; SVM alternative took >3 days and fit worse |
+
+---
+
 ## Method families (quick map)
 
 ```
@@ -243,6 +256,9 @@ Hybrid attention architectures
 
 Survey / taxonomy
   └─ Deep learning for IR review                  → Paper 14
+
+Iris segmentation (not a full recognizer)
+  └─ Faster R-CNN eye box + GMM pupil + MIGREP    → Paper 15
 ```
 
 ---
