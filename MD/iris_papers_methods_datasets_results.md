@@ -1,4 +1,4 @@
-# ris Recognition Papers — Methods, Datasets, Preprocessing & Results
+# Iris Recognition Papers — Methods, Datasets, Preprocessing & Results
 
 Summary of the papers in `MD/` (duplicate `paper_w_e2555a9f… (1).md` omitted; same as the non-`(1)` file).
 

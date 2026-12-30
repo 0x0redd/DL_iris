@@ -1,0 +1,2110 @@
+% Iris recognition: project report
+% Compile from this folder: run  pdflatex rapport.tex  twice (the second run resolves references)
+\documentclass[11pt,a4paper]{report}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{textcomp}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{adjustbox}
+\usepackage{subcaption}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\usepackage[section]{placeins}
+\usepackage[table]{xcolor}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage[nameinlink]{cleveref}
+
+\graphicspath{{figures/}}
+\definecolor{accent}{HTML}{1F4E79}
+\hypersetup{colorlinks=true,linkcolor=accent,citecolor=accent,urlcolor=accent,
+  pdftitle={Iris Recognition with Deep Learning},pdfauthor={Othmane Ferrah}}
+\titleformat{\chapter}[hang]{\Large\bfseries\color{accent}}{\thechapter}{0.8em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{14pt}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\arraystretch}{1.08}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.08}
+\renewcommand{\floatpagefraction}{0.75}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{5}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+% \fig{file}{width}{caption}{label}
+\newcommand{\fig}[4]{\begin{figure}[htbp]\centering
+  \includegraphics[width=#2,height=0.8\textheight,keepaspectratio]{#1}\caption{#3}\label{#4}\end{figure}}
+
+\begin{document}
+
+% ------------------------------------------------------------------ title page
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+  \centering
+  \vspace*{3cm}
+  {\large PEM-SDIA --- Semester 9\par}
+  \vspace{2.5cm}
+  {\color{accent}\rule{\textwidth}{1.2pt}\par}
+  \vspace{0.6cm}
+  {\Huge\bfseries Iris Recognition with Deep Learning\par}
+  \vspace{0.5cm}
+  {\Large Dataset analysis, three recognition approaches\\[2pt] and their ablation studies\par}
+  \vspace{0.6cm}
+  {\color{accent}\rule{\textwidth}{1.2pt}\par}
+  \vspace{2.5cm}
+  {\Large Othmane Ferrah\par}
+  \vfill
+  {\large December 2026\par}
+\end{titlepage}
+
+\pagenumbering{roman}
+\begin{abstract}
+This report covers a complete study of closed-set iris recognition on public datasets. We first index and
+analyse five corpora (28,615 images), then compare three families of methods taken from a review of 15 papers:
+(1)~frozen ImageNet CNN features followed by a classical classifier, (2)~end-to-end deep networks, and
+(3)~a chain of separate segmentation, feature extraction and matching stages. Each approach has its own ablation
+study, run with cross-validation on the training images only.
+
+On CASIA-Iris-Thousand (2,000 eyes, 4,000 test probes), the best chain combines a Gaussian-mixture pupil
+segmenter with fused 1-D log-Gabor, 2-D Gabor and DCT iris codes. It reaches a test rank-1 of
+\textbf{0.9795} and an equal error rate of \textbf{0.0130}, against 0.821 and 0.039 for the best frozen-CNN pipeline.
+End-to-end ResNet-50 reaches 0.8496 in cross-validation on the same training folds, where the chain reaches 0.9704.
+The ablations point to one dominant factor: \textbf{segmentation quality}. With the same three-code fusion,
+changing only the segmenter moves rank-1 from 0.446 to 0.966, far more than any change of feature, matcher or encoder.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+\hypersetup{pageanchor=true}
+
+% =============================================================================
+\chapter{Introduction}
+
+The iris is a stable and highly individual texture, which makes it a strong biometric. A recognition system has to
+find the iris in an eye image, turn it into a comparable representation, and decide whose eye it is. Published systems
+differ mainly in \emph{who makes the identity decision}: a classifier on top of CNN features, the network itself, or a
+matching rule on hand-designed codes. This project implements all three and compares them under one protocol.
+
+\paragraph{Objectives.}
+\begin{enumerate}
+  \item Import and analyse the available iris datasets, and derive a sound evaluation protocol (\cref{ch:phase1}).
+  \item Review the literature and extract the methods worth reproducing (\cref{ch:lit}).
+  \item Implement and evaluate three approaches (\cref{ch:a1,ch:a2,ch:a3}).
+  \item Measure what each design choice contributes through ablation studies (\cref{ch:ablation}).
+  \item Compare the approaches and state what the results do and do not show (\cref{ch:comparison,ch:limits}).
+\end{enumerate}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Work covered by this report.}
+  \label{tab:scope}
+  \small
+  \begin{tabular}{@{}L{4.6cm}L{2.9cm}L{7.6cm}@{}}
+    \toprule
+    \textbf{Part} & \textbf{Notebook} & \textbf{Data} \\
+    \midrule
+    Dataset import and analysis & \code{Phase 1.ipynb} & All five corpora \\
+    Approach 1: frozen CNN + classifier & \code{approche1.ipynb} & CASIA-Iris-Thousand (k-fold and test); IITD, MMU and CASIA-Iris-Interval (k-fold) \\
+    Approach 2: end-to-end network & \code{approche2.ipynb} & IITD, 100 eyes (k-fold and test); full IITD and CASIA-Iris-Thousand (k-fold) \\
+    Approach 3: segmentation, features, matching & \code{approche3.ipynb} & CASIA-Iris-Thousand, MMU, IITD and CASIA-Iris-Interval (k-fold and test) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Conventions.} The identity unit is \textbf{one eye} (\code{subject-eye}): the left and right irises of a person are
+two different classes. All results are \textbf{closed-set}, meaning that every test eye also has training images.
+``Paper~$n$'' in tables refers to reference $[n]$ of the bibliography.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Best test result of each approach and dataset. Only rows on the same dataset are directly comparable.}
+  \label{tab:best}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}rL{6.2cm}L{3cm}rrlr@{}}
+    \toprule
+    \textbf{Approach} & \textbf{Configuration} & \textbf{Dataset} & \textbf{Eyes} & \textbf{Test probes} & \textbf{Test rank-1} & \textbf{Test EER} \\
+    \midrule
+    1 & DenseNet-121 features + MLP & CASIA-Iris-Thousand & 2,000 & 4,000 & \textbf{0.821} [0.809, 0.833] & \textbf{0.039} \\
+    2 & Fine-tuned ResNet-50 + ArcFace & IITD subset & 100 & 100 & \textbf{1.000} [0.963, 1.000] & \textbf{0.000} \\
+    3 & GMM segmentation + fused 1-D log-Gabor, 2-D Gabor and DCT codes, Hamming distance (tuned encoders) & CASIA-Iris-Thousand & 2,000 & 4,000 & \textbf{0.9795} [0.9746, 0.9835] & 0.0130 \\
+    3 & IDO segmentation + fused 1-D log-Gabor and 2-D Gabor codes (tuned encoders) & MMU & 90 & 90 & \textbf{0.9889} [0.9397, 0.9980] & 0.0057 \\
+    3 & GMM segmentation (300 training images) + SIFT voting & IITD & 435 & 448 & \textbf{0.9978} [0.9875, 0.9996] & 0.0000 \\
+    3 & GMM segmentation + SIFT voting (full radial range) & CASIA-Iris-Interval & 349 & 449 & \textbf{1.0000} [0.9915, 1.0000] & 0.0000 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+% =============================================================================
+\chapter{Literature review}\label{ch:lit}
+
+Fifteen papers were collected and summarised in the \code{MD/} folder. One of them \cite{yin} is a survey of about 120
+deep-learning papers; the other fourteen describe systems or system components. We group them by who makes the identity decision,
+because this is what separates the three approaches implemented here. A classical segmenter placed in front of a network
+does not by itself change the group.
+
+\section{CNN features followed by a machine-learning classifier}
+
+The CNN only produces a vector, usually without being trained on irises. A separate model decides.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Papers behind Approach 1. Results are those reported by the authors.}
+  \label{tab:lit1}
+  \footnotesize
+  \begin{tabular}{@{}L{2.9cm}L{4.3cm}L{2.5cm}L{5.2cm}@{}}
+    \toprule
+    \textbf{Paper} & \textbf{Features} & \textbf{Decision} & \textbf{Reported result} \\
+    \midrule
+    Tounsi et al.\ \cite{tounsi} & AlexNet FC7 on the lower collarette & SVM & CASIA-Lamp: 100\% (10--20 classes), 94.17\% (40 classes) \\
+    Alrikabi \cite{alrikabi} & Inception-v1 and ResNet-101, concatenated & SVM & 96.50\% Interval, 97.63\% Thousand, 98.42\% IITD \\
+    Azam \& Rana \cite{azam} & CNN on the normalized iris & SVM & CASIA: 96.3\% \\
+    Zambrano et al.\ \cite{zambrano} & Early layers of several CNNs, binarized & Single match & DenseNet-201 best; about 99\% accuracy at FAR = 0.1\% with filtering \\
+    Nguyen et al.\ \cite{nguyen} & Frozen AlexNet, VGG, Inception, ResNet, DenseNet & SVM & DenseNet: 98.7\% (LG2200), 98.8\% (Thousand) at FAR = 0.1\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{End-to-end deep learning}
+
+One network is trained or fine-tuned, and its own output is the identity.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Papers behind Approach 2. Results are those reported by the authors.}
+  \label{tab:lit2}
+  \footnotesize
+  \begin{tabular}{@{}L{3.7cm}L{5.3cm}L{6cm}@{}}
+    \toprule
+    \textbf{Paper} & \textbf{Network} & \textbf{Reported result} \\
+    \midrule
+    Shatat et al.\ \cite{shatat} & VGG-19, Inception-v3, IrisNet & VGG-19: 100\% on Interval and UTIRIS \\
+    Latif et al.\ \cite{latif} & CNN + Vision Transformer & BMDB: 93.66--93.88\% \\
+    Sallam et al.\ \cite{sallam} & Custom CNN & 98\% CASIA-V1, 97.83\% ATVS \\
+    Liu et al.\ \cite{liu} & Condensed 2-channel CNN with radial attention & Identification 100\% / 100\% / 99.77\%, EER 0.33\% / 0.76\% / 1.19\% (CASIA V1 / V3-Interval / V4-Thousand) \\
+    Minaee \& Abdolrashidi \cite{minaee} & Fine-tuned ResNet-50 & IITD: 95.5\% \\
+    Omran \& AlShemmary \cite{omran} & IRISNet & IITD: 96.43\% normalized, 97.32\% original images \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Separate segmentation, features and decision}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Papers behind Approach 3. Li et al.\ report a segmentation rate, not a recognition accuracy.}
+  \label{tab:lit3}
+  \footnotesize
+  \begin{tabular}{@{}L{2.8cm}L{4.1cm}L{4cm}L{4cm}@{}}
+    \toprule
+    \textbf{Paper} & \textbf{Segmentation} & \textbf{Features and decision} & \textbf{Reported result} \\
+    \midrule
+    Aiyeniko et al.\ \cite{aiyeniko} & Daugman integro-differential operator + rubber sheet & 1-D log-Gabor, 2-D Gabor, DCT, SIFT; Hamming distance & CASIA: 97.22\% with log-Gabor + 2-D Gabor fusion \\
+    Farouk et al.\ \cite{farouk} & Canny edges + circular Hough & CNN, or template + Hamming distance & CNN: 91.56\% Interval, 96.56\% IITD, 98.01\% MMU; Hamming: 94.88\% (CASIA) \\
+    Li et al.\ \cite{li} & Faster R-CNN eye box, GMM pupil, MIGREP limbus & None & Both boundaries correct on 95.49\% of Thousand images \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{What the review implies for this project}
+
+\begin{itemize}
+  \item \textbf{A shared preprocessing chain.} Most papers enhance the image, find the pupil and limbus circles, and unwrap the
+        ring into a fixed-size strip. We reuse this chain in all three approaches.
+  \item \textbf{Reported scores are not directly comparable.} Papers mix closed-set accuracy, accuracy at a fixed false-accept
+        rate and EER. Several near-perfect scores come from few classes. This motivates a single protocol here.
+  \item \textbf{Segmentation is rarely isolated.} Papers usually fix one segmenter and compare features. Approach~3
+        varies both independently.
+\end{itemize}
+
+% =============================================================================
+\chapter{Phase 1: dataset import and analysis}\label{ch:phase1}
+
+\code{Phase 1.ipynb} indexes every corpus, opens every image, and measures what a first model has to respect: identities,
+images per eye, resolution, photometry and available labels. It produced one catalog of \textbf{28,615 images with 0 read failures
+and 0 filename/folder mismatches}, which the approach notebooks reuse.
+
+\section{Inventory}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Inventory of the five corpora.}
+  \label{tab:inventory}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrllr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Images} & \textbf{Subjects} & \textbf{Eye-classes} & \textbf{Resolution} & \textbf{Stored as} & \shortstack[r]{\textbf{Median file}\\\textbf{size}} \\
+    \midrule
+    CASIA-Iris-Thousand & 20,000 & 1,000 & 2,000 & 640$\times$480 & gray (L) & 24.8 KB \\
+    CASIA-Iris-Interval & 2,639 & 249 & 395 & 320$\times$280 & gray (L) & 12.0 KB \\
+    IITD & 2,240 & 224 & 435 & 320$\times$240 & RGB, channels identical & 225.1 KB \\
+    MMU & 450 & 45 & 90 & 320$\times$240 & RGB, constant channel gap of 12 & 225.1 KB \\
+    I-SOCIAL-DB & 3,286 & 400 & 800 & mostly 350$\times$300 (8 sizes, all height 300) & RGB, real color & 54.2 KB \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{itemize}
+  \item Thousand, Interval, IITD and MMU are near-infrared close-ups. I-SOCIAL-DB is visible-light imagery collected from the web.
+  \item IITD is gray written as RGB: the three channels are identical in every image. MMU has a constant channel gap of 12, a small
+        offset and not real colour. In a sample of 40 I-SOCIAL-DB images the median gap is 72, which is real colour.
+  \item \code{iris\_thousands.csv} is an index of CASIA-Iris-Thousand, not a sixth corpus. After rewriting its Kaggle paths, all
+        20,000 rows match the files on disk and their labels.
+\end{itemize}
+
+\fig{phase1_samples.png}{0.72\textwidth}{Four subjects per dataset. From top to bottom: Thousand, Interval, IITD, MMU and I-SOCIAL-DB.}{fig:samples}
+
+\section{Class balance}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Images available per eye.}
+  \label{tab:balance}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrlrr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Eye-classes} & \shortstack[l]{\textbf{Images per}\\\textbf{eye (min /}\\\textbf{median / max)}} & \shortstack[r]{\textbf{Eyes with 1}\\\textbf{image}} & \shortstack[r]{\textbf{Eyes with}\\\textbf{fewer than 5}} \\
+    \midrule
+    CASIA-Iris-Thousand & 2,000 & 10 / 10 / 10 & 0 & 0 \\
+    CASIA-Iris-Interval & 395 & 1 / 7 / 26 & \textbf{23} & 57 \\
+    IITD & 435 & 4 / 5 / 10 & 0 & 3 \\
+    MMU & 90 & 5 / 5 / 5 & 0 & 0 \\
+    I-SOCIAL-DB & 800 & 2 / 4 / 6 & 0 & 450 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Subjects by available eyes.}
+  \label{tab:coverage}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Subjects} & \textbf{Both eyes} & \textbf{Left only} & \textbf{Right only} \\
+    \midrule
+    CASIA-Iris-Thousand & 1,000 & 1,000 & 0 & 0 \\
+    CASIA-Iris-Interval & 249 & 146 & 52 & 51 \\
+    IITD & 224 & 211 & 13 & 0 \\
+    MMU & 45 & 45 & 0 & 0 \\
+    I-SOCIAL-DB & 400 & 400 & 0 & 0 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{phase1_images_per_class.png}{\textwidth}{Distribution of images per eye. Thousand and MMU are perfectly balanced; Interval ranges from 1 to 26.}{fig:balance}
+
+Thousand is ideal for a hold-out protocol, with exactly 10 images for each eye. Interval is the difficult case: 23 eyes have a
+single image and cannot be split, and 103 of its 249 subjects have only one eye. In IITD, 13 subjects have no right-eye image, so a left/right
+pair cannot be assumed.
+
+\section{Photometry}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Median photometry per dataset. Sharpness is the mean absolute horizontal gradient.}
+  \label{tab:photo}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Dataset} & \shortstack[r]{\textbf{Mean}\\\textbf{luminance}} & \textbf{Std} & \shortstack[r]{\textbf{Dynamic range}\\\textbf{(p99 $-$ p1)}} & \shortstack[r]{\textbf{Saturated}\\\textbf{fraction}\\\textbf{($\geq$250)}} & \textbf{Sharpness} \\
+    \midrule
+    CASIA-Iris-Thousand & 89.57 & 31.69 & 144.0 & 0.00 & 1.96 \\
+    CASIA-Iris-Interval & 175.11 & 49.45 & 213.0 & 0.06 & 5.21 \\
+    IITD & 119.04 & 63.78 & 245.0 & 0.01 & 10.54 \\
+    MMU & 167.33 & 52.59 & 228.7 & 0.00 & 5.06 \\
+    I-SOCIAL-DB & 126.33 & 44.76 & 176.6 & 0.00 & 4.13 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{phase1_photometry.png}{\textwidth}{Brightness, contrast and gradient energy per dataset. Outliers are hidden.}{fig:photo}
+
+Thousand is the darkest and softest set, and IITD has the highest contrast and sharpness. Near-saturated pixels ($\geq 250$) cover at least 0.5\% of the
+image in 87.5\% of Interval images and 65.2\% of IITD images, against none in Thousand and MMU. A model
+trained on one set therefore meets a different pixel distribution on another. Saturation is only a proxy for specular reflections;
+no file marks glasses.
+
+\section{Segmentation ground truth in I-SOCIAL-DB}
+
+I-SOCIAL-DB is the only corpus that can score a segmenter. Each of its 3,286 images has a binary mask and the pupil and iris circles.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Consistency checks on the I-SOCIAL-DB labels.}
+  \label{tab:isocialchecks}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    \textbf{Check} & \textbf{Result} \\
+    \midrule
+    Images with both a circle file and a mask & 3,286 of 3,286 \\
+    Pupil radius smaller than iris radius & 3,286 of 3,286 \\
+    Mask size equals image size & 3,286 of 3,286 \\
+    Pupil circle fully inside the image frame & 3,286 of 3,286 \\
+    Iris circle fully inside the image frame & 3,284 of 3,286 \\
+    Mask values & 0 and 255 only \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Geometry of the I-SOCIAL-DB labels.}
+  \label{tab:isocialgeo}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Quantity} & \textbf{Median} & \textbf{Mean} & \textbf{Min} & \textbf{Max} \\
+    \midrule
+    Pupil radius (px) & 13.98 & 15.19 & 4.13 & 52.68 \\
+    Iris radius (px) & 53.77 & 56.05 & 22.39 & 137.02 \\
+    Pupil / iris radius (dilation) & 0.261 & 0.271 & 0.096 & 0.571 \\
+    Mask coverage (fraction of image) & 0.055 & 0.066 & 0.010 & 0.429 \\
+    Distance between pupil and iris centers (px) & 3.61 & 3.92 & 0.17 & 19.38 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{phase1_isocial_geometry.png}{\textwidth}{I-SOCIAL-DB geometry: pupil against iris radius, dilation ratio and mask coverage.}{fig:isogeo}
+\fig{phase1_isocial_example.png}{0.85\textwidth}{One labelled I-SOCIAL-DB image with its mask and its published circles.}{fig:isoex}
+
+\begin{itemize}
+  \item The median mask covers 5.5\% of the frame. Predicting only background would already give about 94.5\% pixel accuracy, so
+        segmentation must be judged with IoU, not pixel accuracy.
+  \item The pupil and iris centres are 3.61~px apart in the median image, so a concentric model fits imperfectly.
+  \item Two iris circles extend past the image border, so crops need padding.
+\end{itemize}
+
+\section{Protocol derived from the analysis}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Baseline decisions taken from Phase 1.}
+  \label{tab:decisions}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lL{3.6cm}L{9.5cm}@{}}
+    \toprule
+    \textbf{Step} & \textbf{Dataset} & \textbf{Rule} \\
+    \midrule
+    1 & CASIA-Iris-Thousand & Primary recognition set. Hold out the same number of images per eye, for example 2 test and 8 train, or a fixed probe. \\
+    2 & IITD & Stratify by eye-class. Do not assume a left/right pair for a subject. \\
+    3 & MMU & Sanity check only. It has 45 people, so a high accuracy here is not the result. \\
+    4 & CASIA-Iris-Interval & Isolate the 23 single-image eyes before any hold-out split. Do not use a random image split, because eyes with 20 or more images would dominate accuracy. \\
+    Segmentation & I-SOCIAL-DB & The only set with ground truth. It is visible color, so measure the domain shift before using a segmenter trained there on the near-infrared sets. \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+% =============================================================================
+\chapter{Experimental protocol}\label{ch:protocol}
+
+\section{Data splits}
+
+For each eye, about 20\% of the images are held out for testing and the rest are divided into $k$ folds. The split is stratified by eye and seeded
+(\code{SEED = 42}). We use $k=4$, reduced to 3 for full IITD and Interval because some of their eyes have only 3 training images. Interval keeps
+the 349 eyes that have at least 4 images. \textbf{All comparisons, ablations and tuning use the training folds only.}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Splits shared by Approaches 1 and 3. Approach 2 uses the same splits for full IITD and Thousand, and a separate 100-eye IITD subset (500 images, 100 test probes, split \code{6eadd037c5}) for its main experiments.}
+  \label{tab:splits}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrrl@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Eyes} & \textbf{Images} & \textbf{Train} & \textbf{Test probes} & \textbf{Folds} & \textbf{Split} \\
+    \midrule
+    CASIA-Iris-Thousand & 2,000 & 20,000 & 16,000 & 4,000 & 4 & \code{e0b141399b} \\
+    MMU & 90 & 450 & 360 & 90 & 4 & \code{96db3e6156} \\
+    IITD & 435 & 2,240 & 1,792 & 448 & 3 & \code{d028ffad46} \\
+    CASIA-Iris-Interval & 349 & 2,556 & 2,107 & 449 & 3 & \code{7ff9610d7a} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\section{Preprocessing}
+
+The iris ring between the pupil circle and the limbus circle is unwrapped with Daugman's rubber-sheet model,
+\begin{equation}
+  I\big(x(r,\theta),y(r,\theta)\big)\rightarrow I(r,\theta),\qquad
+  \begin{aligned}
+    x(r,\theta)&=(1-r)\,x_p(\theta)+r\,x_i(\theta),\\
+    y(r,\theta)&=(1-r)\,y_p(\theta)+r\,y_i(\theta),
+  \end{aligned}
+\end{equation}
+where $(x_p,y_p)$ and $(x_i,y_i)$ are points on the pupil and iris boundaries and $r\in[0,1]$. The default strip has $64\times512$ pixels. Masks remove highlights,
+eyelashes and the upper eyelid sector, and CLAHE enhances local contrast.
+
+\fig{a1_preprocessing_steps.png}{\textwidth}{Preprocessing of one Thousand eye, from the gray image to the final strip.}{fig:preproc}
+
+\section{Metrics}
+
+\begin{itemize}
+  \item \textbf{Rank-$k$}: share of probes whose true eye is among the $k$ best scores. Test rank-1 comes with a 95\% Wilson interval.
+  \item \textbf{EER}: the error rate at the threshold where false accepts and false rejects are equally frequent.
+  \item \textbf{TAR@FAR}: true-accept rate at a fixed false-accept rate.
+  \item \textbf{$d'$}: separation between the genuine and impostor score distributions.
+  \item \textbf{ECE}: expected calibration error, the average gap between confidence and accuracy over confidence bins $B_m$,
+        \begin{equation}\mathrm{ECE}=\sum_{m}\frac{|B_m|}{n}\,\big|\mathrm{acc}(B_m)-\mathrm{conf}(B_m)\big|.\end{equation}
+\end{itemize}
+
+% =============================================================================
+\chapter{Approach 1: frozen CNN features and a classifier}\label{ch:a1}
+
+\section{Method}
+
+Each strip goes through a frozen ImageNet CNN. Several intermediate layers (``taps'') are average-pooled, signed-square-rooted, L2-normalized and concatenated.
+The vector is standardized, reduced with PCA and L2-normalized; these steps are fitted on training images only. The identity decision is made either by a template matcher
+(\code{nn\_matcher}, \code{centroid}, \code{knn}) or by a learned classifier (logistic regression, ridge, LDA, linear and RBF SVM, MLP). The CNN is never trained.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Preprocessing quality for Approach 1. Images that fail quality control (QC) are kept, so segmentation errors never change the split.}
+  \label{tab:a1qc}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lr@{}}
+    \toprule
+    \shortstack[l]{\textbf{Measure}\\\textbf{(CASIA-Iris-Thousand,}\\\textbf{all 20,000}\\\textbf{images)}} & \textbf{Value} \\
+    \midrule
+    Pupil found by Hough & 99.6\% \\
+    Limbus search hit its range edge & 11.6\% \\
+    Passed quality control (QC) & 88.1\% \\
+    Median iris / pupil radius & 2.52 \\
+    Valid (unmasked) pixels per strip & 72\% \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\section{Backbone comparison}
+
+\begin{table}[htbp]
+  \centering
+  \caption{k-fold rank-1 on Thousand with the default pipeline (PCA 256, no whitening). \code{SVM} and \code{KNN} are the scikit-learn versions. A dash means the pair was not run.}
+  \label{tab:a1backbones}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    \textbf{Backbone} & \textbf{dim} & \textbf{nn\_matcher} & \textbf{knn} & \textbf{lda} & \textbf{svm\_linear} & \textbf{mlp} & \textbf{SVM (RBF)} & \textbf{KNN} \\
+    \midrule
+    AlexNet & 4,608 & 0.499 & 0.493 & 0.484 & 0.580 & 0.599 & 0.446 & 0.307 \\
+    VGG-16 & 5,120 & 0.358 & 0.357 & 0.459 & 0.493 & 0.503 & 0.352 & 0.209 \\
+    ResNet-50 & 3,584 & 0.594 & 0.586 & 0.683 & 0.695 & 0.693 & 0.565 & 0.393 \\
+    ResNet-101 & 3,584 & 0.551 & 0.543 & 0.648 & 0.664 & 0.661 & 0.524 & 0.349 \\
+    \textbf{DenseNet-121} & 2,560 & \textbf{0.634} & \textbf{0.621} & \textbf{0.714} & \textbf{0.738} & \textbf{0.720} & -- & 0.426 \\
+    Inception-v3 & 3,104 & 0.463 & 0.459 & 0.571 & 0.605 & 0.602 & -- & 0.287 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a1_backbone_comparison.png}{\textwidth}{Backbone comparison on CASIA-Iris-Thousand.}{fig:a1backbones}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Best rank-1 and lowest EER of each backbone.}
+  \label{tab:a1bestbackbone}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{Backbone} & \shortstack[l]{\textbf{Best rank-1}\\\textbf{(classifier)}} & \shortstack[l]{\textbf{Lowest EER}\\\textbf{(classifier)}} \\
+    \midrule
+    DenseNet-121 & \textbf{0.738} $\pm$ 0.007 (svm\_linear) & \textbf{0.048} (mlp) \\
+    ResNet-50 & 0.695 $\pm$ 0.003 (svm\_linear) & 0.050 (mlp) \\
+    ResNet-101 & 0.664 $\pm$ 0.003 (svm\_linear) & 0.052 (mlp) \\
+    Inception-v3 & 0.605 $\pm$ 0.006 (svm\_linear) & 0.059 (mlp) \\
+    AlexNet & 0.599 $\pm$ 0.002 (mlp) & 0.061 (mlp) \\
+    VGG-16 & 0.503 $\pm$ 0.002 (mlp) & 0.070 (mlp) \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{DenseNet-121 is the best backbone} with every classifier in \cref{tab:a1backbones}, although its feature vector is the smallest (2,560 values).
+  \item \textbf{Depth alone does not help.} ResNet-101 is below ResNet-50 throughout, and VGG-16 is below the smaller AlexNet.
+  \item Learned linear classifiers beat template matching (0.738 against 0.634 on DenseNet-121), and the MLP gives the lowest EER on every backbone.
+\end{itemize}
+
+\section{Ablation study}
+
+\subsection{Feature and pipeline settings}
+
+One factor was varied at a time and its best value kept. Settings were chosen with a proxy score, the mean rank-1 of \code{nn\_matcher} and LDA.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Effect of taps, pooling and input size (proxy rank-1).}
+  \label{tab:a1factors}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{Factor} & \shortstack[l]{\textbf{DenseNet-121,}\\\textbf{mean rank-1}} & \shortstack[l]{\textbf{ResNet-50,}\\\textbf{mean rank-1}} \\
+    \midrule
+    taps = last & 0.578 & 0.498 \\
+    taps = default & \textbf{0.674} & \textbf{0.639} \\
+    taps = all & 0.674 & 0.639 \\
+    pooling = avg & \textbf{0.674} & \textbf{0.639} \\
+    pooling = avg + max & 0.656 & 0.620 \\
+    input 64$\times$512 & \textbf{0.679} & 0.623 \\
+    input 128$\times$512 & 0.674 & \textbf{0.639} \\
+    input 192$\times$768 & 0.643 & 0.621 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Effect of PCA size and whitening (rank-1), after choosing the input size.}
+  \label{tab:a1pca}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \shortstack[l]{\textbf{Pipeline}\\\textbf{change}} & \shortstack[r]{\textbf{DenseNet-121}\\\textbf{nn\_matcher}} & \shortstack[r]{\textbf{DenseNet-121}\\\textbf{LDA}} & \shortstack[r]{\textbf{ResNet-50}\\\textbf{nn\_matcher}} & \textbf{ResNet-50 LDA} \\
+    \midrule
+    PCA 128 & 0.618 & 0.681 & 0.566 & 0.616 \\
+    PCA 256 & 0.638 & 0.720 & 0.594 & 0.683 \\
+    PCA 512, no whitening & 0.648 & 0.731 & 0.610 & 0.725 \\
+    \textbf{PCA 512, whitening} & \textbf{0.729} & \textbf{0.752} & \textbf{0.721} & \textbf{0.744} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Setup selected for each backbone.}
+  \label{tab:a1setups}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llllr@{}}
+    \toprule
+    \textbf{Backbone} & \textbf{Selected taps} & \textbf{Pooling} & \textbf{Input} & \shortstack[r]{\textbf{Mean rank-1}\\\textbf{after}\\\textbf{whitened PCA}\\\textbf{512}} \\
+    \midrule
+    DenseNet-121 & default & avg & 64$\times$512 & \textbf{0.741} \\
+    ResNet-50 & default & avg & 128$\times$512 & 0.732 \\
+    ResNet-101 & default & avg & 128$\times$512 & 0.698 \\
+    AlexNet & all & avg+max & 128$\times$512 & 0.652 \\
+    Inception-v3 & default & avg & 128$\times$512 & 0.624 \\
+    VGG-16 & all & avg+max & 128$\times$512 & 0.556 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a1_ablation.png}{\textwidth}{Approach 1 feature and pipeline ablation.}{fig:a1ablation}
+
+\begin{itemize}
+  \item Using only the last layer costs 0.10 (DenseNet-121) to 0.14 (ResNet-50) in proxy rank-1. Mid-level texture matters more than the most semantic layer.
+  \item \textbf{Whitened PCA with 512 components is the largest pipeline gain}: template matching on DenseNet-121 rises from 0.648 to 0.729.
+\end{itemize}
+
+\subsection{Pipeline steps removed one at a time}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Effect of turning off one pipeline step.}
+  \label{tab:a1extra}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Change} & \shortstack[r]{\textbf{DenseNet-121}\\\textbf{proxy rank-1}} & \shortstack[r]{\textbf{DenseNet-121}\\\textbf{MLP}} & \shortstack[r]{\textbf{ResNet-50}\\\textbf{proxy rank-1}} & \textbf{ResNet-50 MLP} \\
+    \midrule
+    Selected setup & 0.741 & 0.775 & \textbf{0.732} & 0.780 \\
+    \code{tap\_norm} off & \textbf{0.750} & \textbf{0.785} & 0.726 & 0.782 \\
+    Standardization off & 0.680 & 0.711 & 0.705 & 0.762 \\
+    L2 off & 0.731 & 0.669 & 0.725 & 0.666 \\
+    PCA off & 0.717 & 0.667 & 0.697 & 0.609 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+Standardization, L2 normalization and PCA are all needed. Turning tap normalization off helps DenseNet-121 (proxy 0.741 to 0.750), so this change was kept for later tuning.
+
+\subsection{Preprocessing}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Preprocessing ablation on DenseNet-121 (k-fold rank-1). The last row keeps only 1,753 of 2,000 eyes, so it is an easier problem and is not comparable with the others.}
+  \label{tab:a1preproc}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    \textbf{Preprocessing} & \textbf{nn\_matcher} & \textbf{LDA} & \textbf{MLP} \\
+    \midrule
+    Baseline, CLAHE and masks & 0.739 & 0.760 & 0.785 \\
+    CLAHE off & 0.782 & 0.786 & 0.815 \\
+    Noise masks off & 0.776 & 0.793 & 0.816 \\
+    Strip 32$\times$256 & 0.782 & 0.786 & 0.801 \\
+    Strip 128$\times$512 & 0.745 & 0.762 & 0.785 \\
+    Radial range 0.00--1.00 & 0.740 & 0.764 & 0.794 \\
+    Radial range 0.20--0.85 & 0.706 & 0.728 & 0.751 \\
+    Drop QC failures & 0.820 & 0.858 & 0.879 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+Turning off CLAHE or the noise masks \emph{raises} MLP rank-1 by about 0.03. ImageNet filters appear to work better on the unmodified texture.
+
+\subsection{Classifier tuning}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Best setting of each classifier with tap normalization off.}
+  \label{tab:a1tuning}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrr@{}}
+    \toprule
+    \textbf{Classifier} & \textbf{Best setting} & \textbf{k-fold rank-1} & \textbf{k-fold EER} \\
+    \midrule
+    MLP & hidden 512, alpha 0.001 & \textbf{0.7989} & 0.0478 \\
+    LDA & shrinkage 0.01 & 0.7811 & 0.0644 \\
+    svm\_linear & C = 10.0 & 0.7754 & 0.0797 \\
+    knn & k = 5 & 0.7426 & 0.0719 \\
+    nn\_matcher & euclidean & 0.7389 & 0.0719 \\
+    ridge & alpha = 100 & 0.7152 & 0.0795 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+The tuned MLP reaches 0.7989 in k-fold, the best result of Approach~1. It was \textbf{not} evaluated on the test set: the test results below use the earlier setup.
+
+\subsection{Other datasets}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Best Approach 1 result on the other datasets (k-fold, default features).}
+  \label{tab:a1others}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrlrr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Eyes} & \shortstack[l]{\textbf{Best backbone}\\\textbf{and}\\\textbf{classifier}} & \textbf{k-fold rank-1} & \textbf{k-fold EER} \\
+    \midrule
+    IITD & 435 & DenseNet-121, LDA & \textbf{0.988} & 0.006 \\
+    CASIA-Iris-Interval & 349 & DenseNet-121, LDA & \textbf{0.963} & 0.015 \\
+    MMU & 90 & DenseNet-121, LDA & \textbf{0.883} & 0.051 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\subsection{Not run}
+
+Random forest needs about 45~GiB of memory for 2,000 eyes, and RBF-SVM scoring takes about 3 hours per fold. These runs were skipped for lack of resources, except those already finished; DenseNet-121 with \code{svm\_rbf}
+reached 0.679.
+
+\section{Test results}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Final Approach 1 models: DenseNet-121, default taps, $64\times512$ input, whitened PCA 512.}
+  \label{tab:a1test}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrlrrrr@{}}
+    \toprule
+    \textbf{Classifier} & \textbf{Setting} & \textbf{k-fold rank-1} & \shortstack[l]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Test rank-5} & \textbf{Test EER} & \textbf{TAR@FAR=0.1\%} & \textbf{TAR@FAR=1\%} \\
+    \midrule
+    nn\_matcher & cosine & 0.729 & 0.761 [0.748, 0.774] & 0.847 & 0.061 & 0.784 & 0.900 \\
+    knn & k = 3 & 0.732 & 0.763 [0.750, 0.776] & 0.847 & 0.061 & 0.836 & 0.900 \\
+    lda & shrinkage 0.01 & 0.771 & 0.803 [0.790, 0.815] & 0.867 & 0.057 & 0.829 & 0.910 \\
+    svm\_linear & C = 1.0 & 0.769 & 0.806 [0.794, 0.818] & 0.866 & 0.066 & 0.850 & 0.903 \\
+    \textbf{mlp} & hidden 512 & \textbf{0.775} & \textbf{0.821 [0.809, 0.833]} & \textbf{0.887} & \textbf{0.039} & \textbf{0.897} & \textbf{0.937} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a1_curves_densenet121.png}{\textwidth}{Final Approach 1 models on the Thousand test set.}{fig:a1curves}
+
+The MLP is the best final model. Test rank-1 is 0.03--0.05 above the k-fold estimate for every model; the final gallery has 8 images per eye instead of 6.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Error analysis of the MLP. In total, 716 of 4,000 probes are misidentified.}
+  \label{tab:a1errors}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    \textbf{Group} & \textbf{Probes} & \textbf{Test rank-1} \\
+    \midrule
+    Left eyes & 2,000 & 0.818 \\
+    Right eyes & 2,000 & 0.825 \\
+    QC passed & 3,533 & \textbf{0.885} \\
+    QC failed & 467 & \textbf{0.336} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\textbf{Segmentation is the main source of error}: rank-1 is 0.885 on probes that pass QC and 0.336 on those that fail.
+
+\fig{a1_errors_densenet121.png}{0.9\textwidth}{Examples of misidentified probes in Approach 1.}{fig:a1errors}
+
+\section{An early iris-code baseline}\label{sec:iriscode}
+
+Before the CNN features, an early version of \code{approche1.ipynb} scored a classical baseline: 1-D log-Gabor phase bits (``iris code'') compared with a masked Hamming distance.
+The feature was later removed from the notebook, but its result files remain, and they use the same split as the final models.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Early baselines and the final MLP on the same 4,000 Thousand test probes.}
+  \label{tab:iriscode}
+  \begin{adjustbox}{max width=\textwidth}
+  \small
+  \begin{tabular}{@{}llrlrrr@{}}
+    \toprule
+    \textbf{Features} & \textbf{Decision} & \textbf{k-fold rank-1} & \textbf{Test rank-1 [95\% CI]} & \textbf{Test EER} & \textbf{TAR@FAR=0.1\%} & \textbf{TAR@FAR=1\%} \\
+    \midrule
+    Iris code & \code{nn\_matcher} (Hamming) & 0.832 & \textbf{0.852} [0.841, 0.863] & 0.076 & 0.858 & 0.890 \\
+    Iris code & \code{centroid} & 0.757 & 0.783 [0.770, 0.796] & 0.101 & 0.793 & 0.843 \\
+    Iris code & \code{logreg} & 0.711 & 0.745 [0.731, 0.758] & 0.105 & 0.768 & 0.822 \\
+    ResNet-50, default pipeline & \code{nn\_matcher} & 0.594 & 0.653 [0.638, 0.668] & 0.075 & 0.191 & 0.578 \\
+    DenseNet-121, selected pipeline & \code{mlp} & 0.775 & 0.821 [0.809, 0.833] & \textbf{0.039} & \textbf{0.897} & \textbf{0.937} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a1_curves_iriscode.png}{\textwidth}{Early iris-code baseline on the Thousand test set.}{fig:iriscode}
+
+This changes how Approach~1 should be read. \textbf{The simple iris code identifies eyes better than the best frozen-CNN pipeline} (0.852 against 0.821, with
+non-overlapping intervals), while the CNN pipeline is clearly better at verification (EER 0.039 against 0.076). The result also anticipates Approach~3, where a 1-D log-Gabor
+code alone reaches a test rank-1 of 0.9675 with the GMM segmenter. Two cautions apply: the exact encoder settings are not stored in the result file, and preprocessing may have changed between the two runs.
+
+% =============================================================================
+\chapter{Approach 2: end-to-end deep learning}\label{ch:a2}
+
+\section{Method}
+
+The unwrapped strip is resized to $224\times224$ and fed to a network whose last layer has one output per eye. The main experiments use an ImageNet-pretrained ResNet-50, fully fine-tuned,
+on 100 randomly chosen IITD eyes. The hidden-activation study uses IrisNet, a small network of 0.57~M parameters trained from scratch. Training ran on an RTX~3060 Laptop GPU.
+
+\fig{a2_inputs_strip.png}{0.9\textwidth}{Input strips of Approach 2 on IITD.}{fig:a2inputs}
+
+The study covers three questions beyond plain softmax:
+\begin{itemize}
+  \item \textbf{Output activation.} Sigmoid, sparsemax and $\alpha$-entmax (sparse alternatives to softmax), and ArcFace, which adds an angular margin $m$ and a scale $s$ to the true class $y$:
+        \begin{equation}\mathcal{L}=-\log\frac{e^{s\cos(\theta_{y}+m)}}{e^{s\cos(\theta_{y}+m)}+\sum_{j\neq y}e^{s\cos\theta_j}}.\end{equation}
+  \item \textbf{Uncertainty.} Bayes-by-Backprop (a Gaussian posterior on the output weights) and Monte Carlo dropout.
+  \item \textbf{Compression.} Magnitude pruning of 50, 80 and 90\% of the weights, and structured pruning of 30\% of the filters.
+\end{itemize}
+
+\section{Main k-fold results}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Approach 2 on 100 IITD eyes (mean of 4 folds). Chance level is 0.01.}
+  \label{tab:a2kfold}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrrrr@{}}
+    \toprule
+    \textbf{Experiment} & \textbf{Network} & \textbf{Rank-1} & \textbf{Rank-1 std} & \textbf{EER} & \textbf{ECE} \\
+    \midrule
+    \textbf{ArcFace} & ResNet-50 & \textbf{0.9850} & 0.0050 & \textbf{0.0065} & \textbf{0.0297} \\
+    \textbf{Sparsemax} & ResNet-50 & \textbf{0.9850} & 0.0050 & 0.0096 & 0.0695 \\
+    Sigmoid & ResNet-50 & 0.9800 & 0.0100 & 0.0088 & 0.0556 \\
+    Bayes-by-Backprop & ResNet-50 & 0.9775 & 0.0083 & 0.0138 & 0.0450 \\
+    1.5-entmax & ResNet-50 & 0.9775 & 0.0050 & 0.0161 & 0.0595 \\
+    Softmax (baseline) & ResNet-50 & 0.9725 & 0.0083 & 0.0169 & 0.0399 \\
+    Magnitude pruning 50\% & ResNet-50 & 0.9725 & 0.0083 & 0.0168 & 0.0583 \\
+    MC dropout & ResNet-50 & 0.9725 & 0.0083 & 0.0127 & 0.0507 \\
+    Magnitude pruning 80\% & ResNet-50 & 0.9375 & 0.0130 & 0.0502 & 0.8172 \\
+    Magnitude pruning 90\% & ResNet-50 & 0.4550 & 0.0594 & 0.2567 & 0.4402 \\
+    IrisNet, GELU & IrisNet & 0.2025 & 0.0083 & 0.1924 & 0.1395 \\
+    IrisNet, SiLU & IrisNet & 0.1950 & 0.0384 & 0.1983 & 0.1329 \\
+    IrisNet, Mish & IrisNet & 0.1725 & 0.0295 & 0.2183 & 0.0823 \\
+    IrisNet, Leaky ReLU & IrisNet & 0.1525 & 0.0512 & 0.2225 & 0.1013 \\
+    IrisNet, ReLU & IrisNet & 0.1225 & 0.0295 & 0.2393 & 0.0745 \\
+    IrisNet, ELU & IrisNet & 0.0825 & 0.0249 & 0.3015 & 0.0450 \\
+    Filter pruning 30\% & ResNet-50 & 0.0150 & 0.0050 & 0.4988 & 0.0170 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a2_kfold_summary.png}{0.75\textwidth}{All Approach 2 experiments on 100 IITD eyes, ranked by k-fold rank-1, with their calibration error.}{fig:a2kfold}
+
+\begin{itemize}
+  \item ArcFace and sparsemax have the highest rank-1 (0.985). ArcFace also has the lowest EER and ECE among the output activations.
+  \item \textbf{Pretraining is decisive}: fine-tuned ResNet-50 reaches 0.97--0.99, and the best IrisNet trained from scratch 0.203.
+  \item Half of the weights can be removed without loss. At 80\% sparsity rank-1 is still 0.938, but calibration collapses (ECE 0.817). Removing 30\% of the filters destroys the model.
+  \item The Bayesian variants stay close to the softmax baseline. They add an uncertainty estimate, not accuracy.
+\end{itemize}
+
+\section{Ablation study}
+
+Each group changes one factor at a time on the same 100-eye split.
+
+\subsection{Architecture}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Architectures with a softmax output.}
+  \label{tab:a2arch}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Experiment} & \textbf{Rank-1} & \textbf{Rank-1 std} & \textbf{EER} & \textbf{ECE} & \shortstack[r]{\textbf{Parameters}\\\textbf{(M)}} \\
+    \midrule
+    ResNet-50, pretrained (baseline) & 0.9725 & 0.0083 & 0.0169 & 0.0399 & 23.71 \\
+    Inception-v3, pretrained, 299$\times$299 & 0.9825 & 0.0043 & 0.0116 & 0.2087 & 24.63 \\
+    VGG-19, pretrained & 0.2400 & 0.3811 & 0.3753 & 0.0270 & 139.98 \\
+    IrisNet, GELU, from scratch (baseline) & 0.2025 & 0.0083 & 0.1924 & 0.1395 & 0.57 \\
+    \code{cnn\_vit}, from scratch & 0.1275 & 0.0471 & 0.2298 & 0.0635 & 1.40 \\
+    \code{condensed2ch}, from scratch & 0.0775 & 0.0148 & 0.2716 & 0.0460 & 0.16 \\
+    \code{custom\_cnn}, from scratch & 0.0625 & 0.0179 & 0.3233 & 0.0525 & 1.88 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+Inception-v3 is slightly above ResNet-50 but much less calibrated. VGG-19 is unstable: its folds reach 0.02, 0.01, 0.03 and 0.90. The networks trained from scratch all stay below 0.21,
+which reflects the very small training set (3 images per eye in each fold).
+
+\subsection{Output-layer hyperparameters}
+
+\begin{table}[htbp]
+  \centering
+  \caption{ArcFace scale and margin, label smoothing and entmax parameter.}
+  \label{tab:a2head}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Experiment} & \textbf{Rank-1} & \textbf{Rank-1 std} & \textbf{EER} & \textbf{ECE} \\
+    \midrule
+    ArcFace, s = 30, m = 0.30 (baseline) & 0.9850 & 0.0050 & 0.0065 & 0.0297 \\
+    ArcFace, s = 16 & 0.9800 & 0.0071 & 0.0078 & 0.0661 \\
+    ArcFace, s = 64 & 0.9850 & 0.0087 & 0.0074 & 0.0140 \\
+    ArcFace, m = 0.20 & 0.9850 & 0.0087 & 0.0050 & 0.0193 \\
+    ArcFace, m = 0.50 & 0.9775 & 0.0109 & 0.0083 & 0.0224 \\
+    Softmax, label smoothing 0 (baseline) & 0.9725 & 0.0083 & 0.0169 & 0.0399 \\
+    Softmax, label smoothing 0.05 & 0.9775 & 0.0043 & 0.0124 & 0.1563 \\
+    Softmax, label smoothing 0.10 & 0.9800 & 0.0000 & 0.0128 & 0.2341 \\
+    Entmax, alpha = 1.5 (baseline) & 0.9775 & 0.0043 & 0.0161 & 0.0595 \\
+    Entmax, alpha = 1.3 & 0.9775 & 0.0043 & 0.0121 & 0.0428 \\
+    Entmax, alpha = 1.7 & 0.9750 & 0.0112 & 0.0110 & 0.0779 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+No setting exceeds 0.985. Label smoothing raises softmax rank-1 to 0.980 but pushes ECE from 0.040 to 0.234.
+
+\subsection{Bayesian settings}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Bayes-by-Backprop prior width and KL weight; MC-dropout rate $p$ and number of samples $T$.}
+  \label{tab:a2bayes}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Experiment} & \textbf{Rank-1} & \textbf{Rank-1 std} & \textbf{EER} & \textbf{ECE} & \shortstack[r]{\textbf{Mutual}\\\textbf{information}} \\
+    \midrule
+    Bayes-by-Backprop, $\sigma$ = 0.05, KL = 1e-3 (baseline) & 0.9775 & 0.0083 & 0.0138 & 0.0450 & 0.0034 \\
+    Bayes-by-Backprop, $\sigma$ = 0.01 & 0.9750 & 0.0050 & 0.0158 & 0.0711 & 0.0062 \\
+    Bayes-by-Backprop, $\sigma$ = 0.10 & 0.9775 & 0.0148 & 0.0197 & 0.0669 & 0.0044 \\
+    Bayes-by-Backprop, KL = 1e-4 & 0.9725 & 0.0043 & 0.0165 & 0.0405 & 0.0031 \\
+    Bayes-by-Backprop, KL = 1e-2 & 0.9650 & 0.0112 & 0.0224 & 0.0576 & 0.0048 \\
+    MC dropout, p = 0.3, T = 20 (baseline) & 0.9725 & 0.0083 & 0.0127 & 0.0507 & 0.0086 \\
+    MC dropout, p = 0.1 & 0.9725 & 0.0043 & 0.0130 & 0.0475 & 0.0021 \\
+    MC dropout, p = 0.5 & 0.9675 & 0.0083 & 0.0154 & 0.0820 & 0.0258 \\
+    MC dropout, T = 5 & 0.9700 & 0.0100 & 0.0145 & 0.0511 & 0.0065 \\
+    MC dropout, T = 40 & 0.9725 & 0.0083 & 0.0126 & 0.0479 & 0.0086 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+All variants stay between 0.965 and 0.9775, and none beats its own default in rank-1.
+
+\subsection{Training settings}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Augmentation, learning rate, optimizer and fine-tuning depth.}
+  \label{tab:a2train}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Experiment} & \textbf{Rank-1} & \textbf{Rank-1 std} & \textbf{EER} & \textbf{ECE} \\
+    \midrule
+    Default augmentation, AdamW, lr = 2e-4, full fine-tuning (baseline) & 0.9725 & 0.0083 & 0.0169 & 0.0399 \\
+    Augmentation off & 0.9625 & 0.0130 & 0.0217 & 0.1733 \\
+    Stronger augmentation & 0.9775 & 0.0043 & 0.0138 & 0.0449 \\
+    AdamW, lr = 1e-4 & 0.9500 & 0.0122 & 0.0283 & 0.2010 \\
+    AdamW, lr = 5e-4 & 0.9850 & 0.0050 & 0.0146 & 0.0258 \\
+    SGD, lr = 1e-3 & 0.0325 & 0.0083 & 0.4860 & 0.0191 \\
+    Frozen backbone, output layer only & 0.4000 & 0.0453 & 0.1934 & 0.3833 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\textbf{Full fine-tuning matters most}: training only the output layer gives 0.400 instead of 0.9725. A learning rate of $5\times10^{-4}$ brings plain softmax to 0.985, as good as ArcFace. Augmentation helps
+both rank-1 and calibration. SGD at $10^{-3}$ does not learn.
+
+\subsection{Input mode}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Unwrapped strip, whole eye and iris crop as network input.}
+  \label{tab:a2input}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrrrrrr@{}}
+    \toprule
+    \textbf{Pass} & \textbf{Output} & \textbf{Folds} & \textbf{Rank-1} & \textbf{Rank-1 std} & \textbf{Rank-5} & \textbf{EER} & \textbf{ECE} \\
+    \midrule
+    \code{strip} (baseline) & Softmax & 4 & 0.9725 & 0.0083 & 0.9775 & 0.0169 & 0.0399 \\
+    \code{strip} (baseline) & ArcFace & 4 & 0.9850 & 0.0050 & 0.9875 & 0.0065 & 0.0297 \\
+    \code{eye} & Softmax & 4 & 0.9975 & 0.0043 & 1.0000 & 0.0033 & 0.1157 \\
+    \code{eye} & ArcFace & 4 & 1.0000 & 0.0000 & 1.0000 & 0.0016 & 0.1217 \\
+    \code{crop} & Softmax & 4 & 0.9900 & 0.0071 & 0.9900 & 0.0048 & 0.0343 \\
+    \code{crop} & ArcFace & 4 & 0.9925 & 0.0043 & 0.9925 & 0.0039 & 0.0409 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+The whole eye gives the best rank-1 (1.000 with ArcFace). It also shows the skin, lashes and eyelids around the iris, so this result does \emph{not} prove that the network recognises the iris itself.
+
+\subsection{Scaling to the full datasets}
+
+\begin{table}[htbp]
+  \centering
+  \caption{From 100 IITD eyes to full IITD and CASIA-Iris-Thousand (k-fold only).}
+  \label{tab:a2full}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrrrrrr@{}}
+    \toprule
+    \textbf{Pass} & \textbf{Output} & \textbf{Folds} & \textbf{Rank-1} & \textbf{Rank-1 std} & \textbf{Rank-5} & \textbf{EER} & \textbf{ECE} \\
+    \midrule
+    IITD, 100 eyes & Softmax & 4 & 0.9725 & 0.0083 & 0.9775 & 0.0169 & 0.0399 \\
+    IITD, 100 eyes & ArcFace & 4 & 0.9850 & 0.0050 & 0.9875 & 0.0065 & 0.0297 \\
+    IITD, all 435 eyes & Softmax & 3 & 0.9765 & 0.0072 & 0.9860 & 0.0153 & 0.0153 \\
+    IITD, all 435 eyes & ArcFace & 3 & 0.9860 & 0.0016 & 0.9910 & 0.0057 & 0.0100 \\
+    CASIA-Iris-Thousand, 2,000 eyes & Softmax & 4 & 0.8496 & 0.0025 & 0.8965 & 0.0839 & 0.0624 \\
+    CASIA-Iris-Thousand, 2,000 eyes & ArcFace & 4 & 0.4942 & 0.0382 & 0.7171 & 0.0620 & 0.5312 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\textbf{The best output layer depends on scale.} ArcFace wins on IITD, but on 2,000 Thousand eyes its rank-1 drops to 0.494 while softmax reaches 0.850. ArcFace keeps the lower EER there (0.062 against 0.084).
+Conclusions drawn from the 100-eye subset should therefore not be extended to large galleries without checking.
+
+\section{Test results}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Selected Approach 2 models on the 100 IITD test probes.}
+  \label{tab:a2test}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrrrrr@{}}
+    \toprule
+    \textbf{Model} & \shortstack[l]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Rank-5} & \textbf{EER} & \textbf{TAR@FAR=0.1\%} & \textbf{ECE} & \shortstack[r]{\textbf{Predictive}\\\textbf{entropy}} \\
+    \midrule
+    Softmax & 0.99 [0.946, 0.998] & 0.99 & 0.0078 & 0.97 & 0.0568 & 0.318 \\
+    \textbf{ArcFace} & \textbf{1.00 [0.963, 1.000]} & \textbf{1.00} & \textbf{0.0000} & \textbf{1.00} & \textbf{0.0122} & \textbf{0.062} \\
+    ArcFace, m = 0.20 & 0.99 [0.946, 0.998] & 1.00 & 0.0015 & 0.99 & 0.0128 & 0.040 \\
+    ArcFace, s = 64 & 0.99 [0.946, 0.998] & 1.00 & 0.0002 & 1.00 & 0.0070 & 0.012 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a2_curves.png}{\textwidth}{Approach 2 test curves on IITD (100 eyes).}{fig:a2curves}
+\fig{a2_uncertainty.png}{\textwidth}{Calibration and predictive uncertainty on the test set.}{fig:a2unc}
+
+ArcFace identifies all 100 probes. With so few probes the confidence intervals overlap, so the ranking of the four models is not significant.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Bayesian and pruned models on the same 100 test probes.}
+  \label{tab:a2extra}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrrrrr@{}}
+    \toprule
+    \textbf{Model} & \shortstack[l]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Rank-5} & \textbf{EER} & \textbf{ECE} & \shortstack[r]{\textbf{Predictive}\\\textbf{entropy}} & \shortstack[r]{\textbf{Mutual}\\\textbf{information}} \\
+    \midrule
+    Bayes-by-Backprop & 0.99 [0.946, 0.998] & 0.99 & 0.0092 & 0.164 & 0.890 & 0.008 \\
+    MC dropout & 0.98 [0.930, 0.995] & 0.99 & 0.0147 & 0.095 & 0.590 & 0.012 \\
+    Magnitude pruning 50\% & 0.98 [0.930, 0.995] & 0.99 & 0.0126 & 0.071 & 0.418 & 0.000 \\
+    Magnitude pruning 80\% & 0.95 [0.888, 0.979] & 0.99 & 0.0851 & 0.863 & 4.292 & 0.000 \\
+    Magnitude pruning 90\% & 0.43 [0.337, 0.528] & 0.76 & 0.2613 & 0.418 & 4.536 & 0.000 \\
+    Filter pruning 30\% & 0.02 [0.006, 0.070] & 0.05 & 0.5065 & 0.016 & 4.460 & 0.000 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Pruning the best dense model \emph{without} fine-tuning.}
+  \label{tab:a2prune}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}rrr@{}}
+    \toprule
+    \textbf{Sparsity} & \textbf{Test rank-1} & \textbf{Test EER} \\
+    \midrule
+    0.00 & 1.00 & 0.000 \\
+    0.30 & 1.00 & 0.000 \\
+    0.50 & 0.99 & 0.002 \\
+    0.70 & 0.45 & 0.149 \\
+    0.80 & 0.06 & 0.382 \\
+    0.90 & 0.01 & 0.484 \\
+    0.95 & 0.02 & 0.498 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a2_pruning.png}{0.6\textwidth}{Robustness to pruning without fine-tuning.}{fig:a2prune}
+
+Without fine-tuning, the network tolerates 50\% sparsity and fails at 70\% (0.45). Fine-tuning after pruning moves this limit: the 80\% model still reaches 0.95 on the test set.
+
+% =============================================================================
+\chapter{Approach 3: segmentation, features and matching}\label{ch:a3}
+
+\section{Method}
+
+Three independent stages are chained, and each can be swapped without touching the others.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Stages and options of Approach 3.}
+  \label{tab:a3stages}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}L{2.6cm}L{8.6cm}L{4.2cm}@{}}
+    \toprule
+    \textbf{Stage} & \textbf{Options} & \textbf{Reference} \\
+    \midrule
+    Segmentation & \code{a1}: Approach 1 localizer, Hough pupil + IDO & Approach 1 \\
+     & \code{ido}: Daugman integro-differential operator & Aiyeniko et al. (paper 1) \\
+     & \code{canny\_hough}: Canny edges + circular Hough transform & Farouk et al. (paper 9) \\
+     & \code{gmm}: GMM pupil + MIGREP limbus, without the Faster R-CNN eye box & Li et al. (paper 15) \\
+    Normalization & Daugman rubber sheet + noise mask &  \\
+    Features & 1-D log-Gabor, 2-D Gabor and DCT binary codes, their three pairwise fusions and the three-code fusion, SIFT keypoints & paper 1; log-Gabor template also paper 9 \\
+     & normalized strip as CNN input & paper 9 \\
+    Decision & masked Hamming distance with rotation shifts & papers 1 and 9 \\
+     & SIFT keypoint voting & paper 1 \\
+     & CNN + softmax & paper 9 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\paragraph{Segmentation.} The integro-differential operator searches the circle with the strongest smoothed radial change of intensity,
+\begin{equation}
+  \max_{(r,x_0,y_0)}\left|\,G_\sigma(r)*\frac{\partial}{\partial r}\oint_{r,x_0,y_0}\frac{I(x,y)}{2\pi r}\,ds\,\right|.
+\end{equation}
+The \code{gmm} option models pupil pixels with a Gaussian mixture and then fits the limbus from selected radial-gradient points. On the near-infrared sets it learns from pseudo-labels
+produced by \code{a1} on training images that pass QC, 127 of them for Thousand.
+
+\paragraph{Matching.} Binary codes $A,B$ with validity masks $M_A,M_B$ are compared with the masked Hamming distance, taking the minimum over rotation shifts:
+\begin{equation}
+  \mathrm{HD}(A,B)=\frac{\lVert (A\oplus B)\cap M_A\cap M_B\rVert}{\lVert M_A\cap M_B\rVert}.
+\end{equation}
+
+\fig{a3_strips.png}{0.95\textwidth}{Three Thousand eyes unwrapped with each segmenter. Black areas are masked.}{fig:a3strips}
+\fig{a3_codes.png}{0.9\textwidth}{One strip and its three binary codes. Masked bits are gray.}{fig:a3codes}
+
+\section{Segmentation quality}\label{sec:segquality}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Share of images passing the heuristic QC, and time per image. \textsuperscript{\dag}~MMU boundaries of \code{gmm} are not valid (see text).}
+  \label{tab:a3qc}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    \textbf{Segmenter} & \shortstack[r]{\textbf{Thousand QC}\\\textbf{pass}} & \textbf{Thousand time} & \textbf{MMU QC pass} & \textbf{MMU time} & \textbf{IITD QC pass} & \textbf{IITD time} & \shortstack[r]{\textbf{Interval QC}\\\textbf{pass}} & \textbf{Interval time} \\
+    \midrule
+    a1 & 82.8\% & 13.3 ms & 96.1\% & 10.9 ms & 91.3\% & 17.1 ms & 92.6\% & 20.8 ms \\
+    ido & 72.8\% & 8.6 ms & 96.4\% & 5.9 ms & 87.7\% & 11.0 ms & 77.1\% & 12.6 ms \\
+    canny\_hough & 43.0\% & 112.2 ms & 85.3\% & 57.3 ms & 51.4\% & 220.6 ms & 60.2\% & 270.8 ms \\
+    gmm & 95.6\% & 295.0 ms & 85.6\% \textsuperscript{\dag} & 160.4 ms & 92.2\% & 341.1 ms & 92.5\% & 409.0 ms \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_segmenters_random.png}{0.95\textwidth}{Boundaries found by each segmenter on random Thousand eyes (green: pupil, orange: limbus). Glasses and reflections cause many visible failures.}{fig:a3random}
+\fig{a3_segmenters_disagree.png}{0.95\textwidth}{Thousand eyes on which the segmenters disagree most.}{fig:a3disagree}
+\fig{a3_segmenter_agreement.png}{0.5\textwidth}{Mean ring IoU between segmenters on 400 Thousand images.}{fig:a3agree}
+
+On Thousand, \code{gmm} passes QC most often (95.6\%) but is also the slowest, at 295~ms per image. \code{a1}, \code{ido} and \code{gmm} agree with a ring IoU of 0.75--0.78, while \code{canny\_hough} agrees with them at only 0.37--0.42.
+
+\paragraph{Invalid GMM boundaries on MMU (\textsuperscript{\dag}).} The MMU \code{gmm} circles come from a cached file that the current code does not reproduce, and in the six eyes compared visually both versions are wrong.
+Every MMU row marked \textsuperscript{\dag} says nothing reliable about the GMM method. The configuration selected for MMU uses \code{ido} and is not affected.
+
+\paragraph{Against ground truth.} On 1,642 visible-light I-SOCIAL-DB images, all segmenters transfer poorly:
+
+\begin{table}[htbp]
+  \centering
+  \caption{Segmentation of I-SOCIAL-DB against its ground truth. ``Pass'' is the share of images with boundary score $q\geq0.9$.}
+  \label{tab:a3isocial}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Method} & \textbf{Pupil pass} & \textbf{Limbus pass} & \textbf{Both pass} & \textbf{Ring IoU} & \textbf{Mask IoU} \\
+    \midrule
+    a1 & 0.099 & 0.060 & 0.039 & 0.148 & 0.112 \\
+    ido & 0.089 & 0.016 & 0.010 & 0.087 & 0.088 \\
+    canny\_hough & 0.429 & 0.322 & \textbf{0.276} & 0.479 & 0.426 \\
+    gmm & 0.022 & 0.361 & 0.015 & \textbf{0.508} & 0.383 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_isocial_segmentation.png}{0.75\textwidth}{Segmentation results on I-SOCIAL-DB.}{fig:a3isocial}
+
+\section{Segmenter and feature grid}\label{sec:grid}
+
+Each of the 4 segmenters is crossed with 8 features at default settings.
+
+\begin{table}[htbp]
+  \centering
+  \caption{k-fold rank-1 on CASIA-Iris-Thousand. The best segmenter for each feature is in bold.}
+  \label{tab:gridT}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    \textbf{Segmenter} & \textbf{1-D log-Gabor} & \textbf{2-D Gabor} & \textbf{DCT} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{2-D Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor +}\\\textbf{DCT}} & \textbf{SIFT} \\
+    \midrule
+    a1 & 0.8074 & 0.8014 & 0.6812 & 0.8309 & 0.8162 & 0.8061 & 0.8324 & 0.7634 \\
+    ido & 0.8635 & 0.8514 & 0.8006 & 0.8725 & 0.8691 & 0.8579 & 0.8734 & 0.7916 \\
+    canny\_hough & 0.4414 & 0.3622 & 0.2529 & 0.4488 & 0.4443 & 0.3711 & 0.4457 & 0.4531 \\
+    gmm & \textbf{0.9584} & \textbf{0.9559} & \textbf{0.9380} & \textbf{0.9631} & \textbf{0.9629} & \textbf{0.9613} & \textbf{0.9657} & \textbf{0.8853} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+\begin{table}[htbp]
+  \centering
+  \caption{k-fold rank-1 on MMU. The \code{gmm} row is affected by the invalid boundaries (\textsuperscript{\dag}).}
+  \label{tab:gridM}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    \textbf{Segmenter} & \textbf{1-D log-Gabor} & \textbf{2-D Gabor} & \textbf{DCT} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{2-D Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor +}\\\textbf{DCT}} & \textbf{SIFT} \\
+    \midrule
+    a1 & 0.8917 & 0.8667 & 0.8694 & 0.8889 & 0.8833 & 0.8806 & 0.8861 & 0.8833 \\
+    ido & \textbf{0.9750} & \textbf{0.9833} & \textbf{0.9528} & \textbf{0.9861} & \textbf{0.9861} & \textbf{0.9833} & \textbf{0.9861} & \textbf{0.9611} \\
+    canny\_hough & 0.9000 & 0.8667 & 0.8472 & 0.8944 & 0.9056 & 0.8722 & 0.8972 & 0.9250 \\
+    gmm & 0.7194 & 0.6917 & 0.6500 & 0.7111 & 0.7472 & 0.6972 & 0.7278 & 0.9056 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+\begin{table}[htbp]
+  \centering
+  \caption{k-fold rank-1 on IITD.}
+  \label{tab:gridI}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    \textbf{Segmenter} & \textbf{1-D log-Gabor} & \textbf{2-D Gabor} & \textbf{DCT} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{2-D Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor +}\\\textbf{DCT}} & \textbf{SIFT} \\
+    \midrule
+    a1 & 0.9899 & 0.9860 & 0.9688 & \textbf{0.9894} & \textbf{0.9899} & 0.9860 & 0.9871 & 0.9944 \\
+    ido & 0.9827 & 0.9782 & 0.9543 & 0.9838 & 0.9838 & 0.9783 & 0.9844 & 0.9916 \\
+    canny\_hough & 0.6524 & 0.5967 & 0.4969 & 0.6475 & 0.6539 & 0.5961 & 0.6470 & 0.8745 \\
+    gmm & \textbf{0.9899} & \textbf{0.9871} & \textbf{0.9776} & 0.9877 & 0.9888 & \textbf{0.9877} & \textbf{0.9877} & \textbf{0.9961} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+\begin{table}[htbp]
+  \centering
+  \caption{k-fold rank-1 on CASIA-Iris-Interval.}
+  \label{tab:gridV}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    \textbf{Segmenter} & \textbf{1-D log-Gabor} & \textbf{2-D Gabor} & \textbf{DCT} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{2-D Gabor +}\\\textbf{DCT}} & \shortstack[r]{\textbf{log-Gabor +}\\\textbf{2-D Gabor +}\\\textbf{DCT}} & \textbf{SIFT} \\
+    \midrule
+    a1 & 0.9825 & 0.9834 & 0.9758 & 0.9848 & 0.9839 & 0.9843 & 0.9858 & 0.9791 \\
+    ido & 0.8832 & 0.8794 & 0.8595 & 0.8908 & 0.8875 & 0.8846 & 0.8898 & 0.9312 \\
+    canny\_hough & 0.7987 & 0.7470 & 0.6787 & 0.7949 & 0.8072 & 0.7570 & 0.8006 & 0.8908 \\
+    gmm & \textbf{0.9900} & \textbf{0.9938} & \textbf{0.9943} & \textbf{0.9929} & \textbf{0.9938} & \textbf{0.9943} & \textbf{0.9943} & \textbf{0.9919} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}{0.49\textwidth}\includegraphics[width=\linewidth]{a3_grid_thousand.png}\caption{Thousand}\end{subfigure}\hfill
+  \begin{subfigure}{0.49\textwidth}\includegraphics[width=\linewidth]{a3_grid_mmu.png}\caption{MMU}\end{subfigure}\\[6pt]
+  \begin{subfigure}{0.49\textwidth}\includegraphics[width=\linewidth]{a3_grid_iitd.png}\caption{IITD}\end{subfigure}\hfill
+  \begin{subfigure}{0.49\textwidth}\includegraphics[width=\linewidth]{a3_grid_interval.png}\caption{Interval}\end{subfigure}
+  \caption{Segmenter by feature on the four datasets.}
+  \label{fig:grids}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Segmentation matters more than the feature.} On Thousand, the three-code fusion ranges from 0.4457 (\code{canny\_hough}) to 0.9657 (\code{gmm}).
+        With \code{gmm} fixed, the features only range from 0.8853 to 0.9657.
+  \item \code{gmm} gives the best result on Thousand, IITD and Interval; \code{ido} is best on MMU.
+  \item With \code{gmm} on Thousand, every fusion beats every single code, and the three-code fusion is best.
+  \item SIFT tolerates poor segmentation better: it is the best feature with \code{canny\_hough} on all four datasets.
+\end{itemize}
+
+\section{Ablation study}
+
+\subsection{Matcher settings}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Matcher ablation (k-fold rank-1), one factor at a time. The reference is the best initial configuration of each dataset.}
+  \label{tab:a3matcher}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \footnotesize
+  \begin{tabular}{@{}llrrrr@{}}
+    \toprule
+    \textbf{Factor} & \textbf{Value} & \textbf{Thousand} & \textbf{MMU} & \textbf{IITD} & \textbf{Interval} \\
+    \midrule
+    max shift & 0\textdegree{} & 0.9519 & 0.9583 & 0.9888 & 0.9145 \\
+    max shift & 8\textdegree{} & 0.9656 & 0.9833 & 0.9899 & 0.9938 \\
+    max shift & 15\textdegree{} & 0.9657 & 0.9861 & 0.9899 & 0.9943 \\
+    max shift & 25\textdegree{} & 0.9651 & 0.9861 & 0.9888 & 0.9929 \\
+    class aggregation & min & 0.9657 & 0.9861 & 0.9899 & 0.9943 \\
+    class aggregation & mean & 0.9526 & 0.9667 & 0.9877 & 0.9933 \\
+    score normalization & none & 0.9657 & 0.9861 & 0.9899 & 0.9943 \\
+    score normalization & Daugman & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    amplitude mask & 0 & 0.9661 & 0.9861 & 0.9905 & -- \\
+    amplitude mask & 0.2 & 0.9661 & 0.9861 & 0.9905 & -- \\
+    amplitude mask & 0.4 & 0.9655 & 0.9833 & 0.9888 & -- \\
+    log-Gabor size & (20, 240) & 0.9661 & 0.9861 & 0.9905 & -- \\
+    log-Gabor size & (32, 360) & 0.9658 & 0.9833 & 0.9882 & -- \\
+    log-Gabor size & (64, 512) & 0.9638 & 0.9806 & 0.9877 & -- \\
+    shift step & 0.75\textdegree{} & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    shift step & 1.5\textdegree{} & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    shift step & 3\textdegree{} & 0.9661 & 0.9833 & 0.9905 & 0.9948 \\
+    shift step & 5\textdegree{} & 0.9621 & 0.9778 & 0.9888 & 0.9696 \\
+    shift step & 7.5\textdegree{} & 0.9535 & 0.9611 & 0.9871 & 0.9307 \\
+    shift step & 15\textdegree{} & 0.9517 & 0.4306 & 0.0145 & 0.9141 \\
+    minimum valid share & 0 & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    minimum valid share & 0.05 & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    minimum valid share & 0.1 & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    minimum valid share & 0.2 & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    minimum valid share & 0.3 & 0.9661 & 0.9861 & 0.9905 & 0.9948 \\
+    minimum valid share & 0.5 & 0.9651 & 0.9861 & 0.9888 & 0.9910 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_ablation.png}{\textwidth}{Matcher ablation for the reference configuration on Thousand.}{fig:a3ablation}
+
+\begin{itemize}
+  \item \textbf{Rotation compensation is needed}, most of all on Interval (0.9145 without it, 0.9943 with 15\textdegree).
+  \item The minimum distance over the gallery images of an eye beats the mean on every dataset.
+  \item Shift steps up to 3\textdegree{} cost almost nothing. The collapse at 15\textdegree{} on IITD is an artefact of the grid: with a maximum shift of 8\textdegree, the unshifted code is never tested.
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering
+  \caption{The same search for every segmenter.}
+  \label{tab:a3matcherall}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lllrrrrr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Segmenter} & \textbf{Feature} & \shortstack[r]{\textbf{Default}\\\textbf{rank-1}} & \textbf{Tuned rank-1} & \textbf{Std} & \textbf{Default EER} & \textbf{Tuned EER} \\
+    \midrule
+    Thousand & a1 & log-Gabor + 2-D Gabor + DCT & 0.8324 & 0.8641 & 0.0047 & 0.0779 & 0.0888 \\
+    Thousand & ido & log-Gabor + 2-D Gabor + DCT & 0.8734 & 0.8793 & 0.0082 & 0.0703 & 0.0753 \\
+    Thousand & canny\_hough & log-Gabor + 2-D Gabor & 0.4488 & 0.5022 & 0.0026 & 0.2455 & 0.2387 \\
+    Thousand & gmm & log-Gabor + 2-D Gabor + DCT & 0.9657 & 0.9661 & 0.0041 & 0.0202 & 0.0210 \\
+    MMU & a1 & 1-D log-Gabor & 0.8917 & 0.8944 & 0.0167 & 0.0856 & 0.0677 \\
+    MMU & ido & log-Gabor + 2-D Gabor & 0.9861 & 0.9861 & 0.0048 & 0.0095 & 0.0081 \\
+    MMU & canny\_hough & 1-D log-Gabor & 0.9000 & 0.9083 & 0.0318 & 0.0720 & 0.0582 \\
+    MMU & gmm \textsuperscript{\dag} & log-Gabor + 2-D Gabor + DCT & 0.7278 & 0.7333 & 0.0176 & 0.1215 & 0.1205 \\
+    IITD & a1 & 1-D log-Gabor & 0.9899 & 0.9904 & 0.0045 & 0.0056 & 0.0052 \\
+    IITD & ido & log-Gabor + 2-D Gabor + DCT & 0.9844 & 0.9844 & 0.0005 & 0.0085 & 0.0085 \\
+    IITD & canny\_hough & 1-D log-Gabor & 0.6524 & 0.7185 & 0.0159 & 0.1438 & 0.1519 \\
+    IITD & gmm & 1-D log-Gabor & 0.9899 & 0.9905 & 0.0018 & 0.0067 & 0.0067 \\
+    Interval & a1 & log-Gabor + 2-D Gabor + DCT & 0.9858 & 0.9867 & 0.0064 & 0.0075 & 0.0073 \\
+    Interval & ido & log-Gabor + 2-D Gabor & 0.8908 & 0.8917 & 0.0149 & 0.0721 & 0.0819 \\
+    Interval & canny\_hough & log-Gabor + 2-D Gabor + DCT & 0.8006 & 0.8039 & 0.0138 & 0.1049 & 0.1159 \\
+    Interval & gmm & DCT & 0.9943 & 0.9948 & 0.0034 & 0.0029 & 0.0032 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_ablation_matcher.png}{\textwidth}{Matcher settings for every segmenter on Thousand.}{fig:a3matcher}
+
+Matcher tuning helps weak segmentations most (+0.053 for \code{canny\_hough}, +0.032 for \code{a1} and +0.0004 for \code{gmm} on Thousand), but it does not close the gap between segmenters.
+
+\subsection{SIFT settings}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Default and tuned SIFT voting.}
+  \label{tab:a3sift}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrrrrr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Segmenter} & \shortstack[r]{\textbf{Default}\\\textbf{rank-1}} & \textbf{Tuned rank-1} & \textbf{Std} & \textbf{Default EER} & \textbf{Tuned EER} \\
+    \midrule
+    Thousand & a1 & 0.7634 & 0.8542 & 0.0048 & 0.0963 & 0.0854 \\
+    Thousand & ido & 0.7916 & 0.8854 & 0.0051 & 0.0844 & 0.0651 \\
+    Thousand & canny\_hough & 0.4531 & 0.5781 & 0.0038 & 0.2005 & 0.1946 \\
+    Thousand & gmm & 0.8853 & 0.9596 & 0.0022 & 0.0446 & 0.0207 \\
+    MMU & a1 & 0.8833 & 0.9194 & 0.0213 & 0.0780 & 0.0605 \\
+    MMU & ido & 0.9611 & 0.9889 & 0.0136 & 0.0263 & 0.0076 \\
+    MMU & canny\_hough & 0.9250 & 0.9583 & 0.0213 & 0.0549 & 0.0247 \\
+    MMU & gmm \textsuperscript{\dag} & 0.9056 & 0.9417 & 0.0092 & 0.0580 & 0.0273 \\
+    IITD & a1 & 0.9944 & 0.9949 & 0.0024 & 0.0038 & 0.0027 \\
+    IITD & ido & 0.9916 & 0.9944 & 0.0009 & 0.0032 & 0.0027 \\
+    IITD & canny\_hough & 0.8745 & 0.9174 & 0.0068 & 0.0685 & 0.0560 \\
+    IITD & gmm & 0.9961 & 0.9961 & 0.0016 & 0.0027 & 0.0023 \\
+    Interval & a1 & 0.9791 & 0.9891 & 0.0029 & 0.0117 & 0.0082 \\
+    Interval & ido & 0.9312 & 0.9634 & 0.0056 & 0.0299 & 0.0155 \\
+    Interval & canny\_hough & 0.8908 & 0.9298 & 0.0043 & 0.0629 & 0.0426 \\
+    Interval & gmm & 0.9919 & 0.9962 & 0.0007 & 0.0052 & 0.0026 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Steps of the SIFT search on Thousand with \code{gmm}.}
+  \label{tab:a3siftsteps}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lL{11cm}r@{}}
+    \toprule
+    \textbf{Setting} & \shortstack[l]{\textbf{Value $\rightarrow$}\\\textbf{rank-1}} & \textbf{Kept} \\
+    \midrule
+    max shift & 0 $\rightarrow$ 0.8753, 8 $\rightarrow$ 0.8843, 15 $\rightarrow$ 0.8853, 25 $\rightarrow$ 0.8846 & \textbf{15} \\
+    neighbours per keypoint & 4 $\rightarrow$ 0.8848, 8 $\rightarrow$ 0.8852, 16 $\rightarrow$ 0.8853, 32 $\rightarrow$ 0.8853, 64 $\rightarrow$ 0.8853 & \textbf{32} \\
+    ratio test & 0.7 $\rightarrow$ 0.7838, 0.75 $\rightarrow$ 0.8229, 0.85 $\rightarrow$ 0.8853, 0.9 $\rightarrow$ 0.9028, 0.95 $\rightarrow$ 0.9179, 1 $\rightarrow$ 0.9329 & \textbf{1} \\
+    position tolerance (px) & 0 $\rightarrow$ 0.7125, 2 $\rightarrow$ 0.9226, 4 $\rightarrow$ 0.9301, 6 $\rightarrow$ 0.9329, 10 $\rightarrow$ 0.9345, 16 $\rightarrow$ 0.9344 & \textbf{10} \\
+    contrast threshold & 0.01 $\rightarrow$ 0.9344, 0.02 $\rightarrow$ 0.9345, 0.04 $\rightarrow$ 0.9188 & \textbf{0.02} \\
+    edge threshold & 5 $\rightarrow$ 0.9306, 10 $\rightarrow$ 0.9345, 20 $\rightarrow$ 0.9343 & \textbf{10} \\
+    sigma & 1.2 $\rightarrow$ 0.9206, 1.6 $\rightarrow$ 0.9345, 2.4 $\rightarrow$ 0.9516 & \textbf{2.4} \\
+    angular padding (px) & 0 $\rightarrow$ 0.9514, 16 $\rightarrow$ 0.9518, 32 $\rightarrow$ 0.9516, 64 $\rightarrow$ 0.9515 & \textbf{16} \\
+    maximum keypoints & 32 $\rightarrow$ 0.8984, 64 $\rightarrow$ 0.9402, 96 $\rightarrow$ 0.9518, 160 $\rightarrow$ 0.9596 & \textbf{160} \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_ablation_sift.png}{\textwidth}{SIFT settings on Thousand.}{fig:a3sift}
+
+Tuning lifts SIFT from 0.8853 to 0.9596 on Thousand, \textbf{the largest gain of any study with this segmenter}. It comes from removing the ratio test, a larger $\sigma$ and more keypoints.
+The best $\sigma$ (2.4) and keypoint count (160) are the largest values tested, so the true optimum may lie beyond them.
+
+\subsection{Encoder settings}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Default $\rightarrow$ tuned rank-1 of each code.}
+  \label{tab:a3enc}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrrrr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Code} & \textbf{a1} & \textbf{ido} & \textbf{canny\_hough} & \textbf{gmm (MMU: \textsuperscript{\dag})} \\
+    \midrule
+    Thousand & 1-D log-Gabor & 0.8074 $\rightarrow$ 0.8306 & 0.8635 $\rightarrow$ 0.8707 & 0.4414 $\rightarrow$ 0.4841 & 0.9584 $\rightarrow$ 0.9582 \\
+    Thousand & 2-D Gabor & 0.8014 $\rightarrow$ 0.8418 & 0.8514 $\rightarrow$ 0.8744 & 0.3622 $\rightarrow$ 0.4549 & 0.9559 $\rightarrow$ 0.9687 \\
+    Thousand & DCT & 0.6812 $\rightarrow$ 0.7608 & 0.8006 $\rightarrow$ 0.8408 & 0.2529 $\rightarrow$ 0.3543 & 0.9380 $\rightarrow$ 0.9546 \\
+    MMU & 1-D log-Gabor & 0.8917 $\rightarrow$ 0.8944 & 0.9750 $\rightarrow$ 0.9861 & 0.9000 $\rightarrow$ 0.9167 & 0.7194 $\rightarrow$ 0.7694 \\
+    MMU & 2-D Gabor & 0.8667 $\rightarrow$ 0.8917 & 0.9833 $\rightarrow$ 0.9833 & 0.8667 $\rightarrow$ 0.9028 & 0.6917 $\rightarrow$ 0.7500 \\
+    MMU & DCT & 0.8694 $\rightarrow$ 0.8861 & 0.9528 $\rightarrow$ 0.9722 & 0.8472 $\rightarrow$ 0.8778 & 0.6500 $\rightarrow$ 0.6972 \\
+    IITD & 1-D log-Gabor & 0.9899 $\rightarrow$ 0.9899 & 0.9827 $\rightarrow$ 0.9850 & 0.6524 $\rightarrow$ 0.7086 & 0.9905 $\rightarrow$ 0.9916 \\
+    IITD & 2-D Gabor & 0.9860 $\rightarrow$ 0.9910 & 0.9782 $\rightarrow$ 0.9861 & 0.5967 $\rightarrow$ 0.6627 & 0.9871 $\rightarrow$ 0.9882 \\
+    IITD & DCT & 0.9688 $\rightarrow$ 0.9821 & 0.9543 $\rightarrow$ 0.9683 & 0.4969 $\rightarrow$ 0.5598 & 0.9776 $\rightarrow$ 0.9821 \\
+    Interval & 1-D log-Gabor & 0.9825 $\rightarrow$ 0.9824 & 0.8832 $\rightarrow$ 0.8832 & 0.7987 $\rightarrow$ 0.8091 & 0.9900 $\rightarrow$ 0.9938 \\
+    Interval & 2-D Gabor & 0.9834 $\rightarrow$ 0.9862 & 0.8794 $\rightarrow$ 0.8951 & 0.7470 $\rightarrow$ 0.8044 & 0.9938 $\rightarrow$ 0.9943 \\
+    Interval & DCT & 0.9758 $\rightarrow$ 0.9805 & 0.8595 $\rightarrow$ 0.8742 & 0.6787 $\rightarrow$ 0.7442 & 0.9948 $\rightarrow$ 0.9948 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Encoder sensitivity on Thousand with \code{gmm}.}
+  \label{tab:a3encsens}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llllrr@{}}
+    \toprule
+    \textbf{Setting} & \textbf{Code} & \textbf{Worst value} & \textbf{Best value} & \shortstack[r]{\textbf{Range, code}\\\textbf{alone}} & \shortstack[r]{\textbf{Range,}\\\textbf{three-code}\\\textbf{fusion}} \\
+    \midrule
+    log-Gabor wavelength & 1-D log-Gabor & 32.0 & 10.0 & 0.9363--0.9631 & 0.9659--0.9663 \\
+    log-Gabor sigma/f & 1-D log-Gabor & 0.8 & 0.4 & 0.8879--0.9609 & 0.9528--0.9691 \\
+    Gabor wavelengths & 2-D Gabor & (8.0,) & (8.0, 16.0, 32.0) & 0.7599--0.9578 & 0.9616--0.9676 \\
+    Gabor grid step & 2-D Gabor & (8, 8) & (4, 2) & 0.9359--0.9582 & 0.9651--0.9664 \\
+    Gabor sigma ratio & 2-D Gabor & 0.7 & 0.35 & 0.9193--0.9658 & 0.9646--0.9664 \\
+    Gabor aspect & 2-D Gabor & 1.0 & 0.4 & 0.9376--0.9608 & 0.9659--0.9661 \\
+    DCT band & DCT & (8, 8) & (8, 4) & 0.9081--0.9380 & 0.9650--0.9665 \\
+    DCT patch & DCT & (8, 4) & (24, 8) & 0.9039--0.9532 & 0.9651--0.9666 \\
+    DCT coefficients & DCT & (3, 4, 5, 6) & (1, 2) & 0.6572--0.9532 & 0.9647--0.9661 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_ablation_encoders.png}{\textwidth}{Encoder settings on Thousand.}{fig:a3enc}
+
+\begin{itemize}
+  \item DCT gains the most with \code{gmm} on Thousand (0.9380 to 0.9546), thanks to larger patches and only the first two coefficients.
+  \item \textbf{The fusion is much less sensitive than its parts.} Tuning it gives the best k-fold result on Thousand, $0.9704\pm0.0036$.
+  \item Combining the best individual values does not always help: tuned log-Gabor stays at 0.9582.
+\end{itemize}
+
+\subsection{Segmentation settings and QC filter}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Best and worst single change for each segmenter (Hamming matching). MMU with \code{gmm} is left out because of the invalid boundaries.}
+  \label{tab:a3seg}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}llrlrlr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Segmenter} & \textbf{Default} & \textbf{Best change} & \textbf{Rank-1} & \textbf{Worst change} & \textbf{Rank-1} \\
+    \midrule
+    Thousand & a1 & 0.8324 & \code{pupil\_blur} = 1.0 & 0.8888 & \code{hough\_param1} = 150 & 0.4821 \\
+    Thousand & ido & 0.8734 & \code{ido\_dark\_weight} = 0.0 & 0.9421 & \code{ido\_dark\_weight} = 1.0 & 0.3903 \\
+    Thousand & canny\_hough & 0.4488 & \code{ch\_blur} = 1.5 & 0.5676 & QC filter, strict & 0.3451 \\
+    Thousand & gmm & 0.9657 & \code{migrep\_eps} = 1.0 & 0.9701 & \code{gmm\_fit\_images} = 50 & 0.9428 \\
+    MMU & a1 & 0.8917 & \code{specular\_open} = 15 & 0.8917 & \code{hough\_param1} = 150 & 0.6472 \\
+    MMU & ido & 0.9861 & \code{ido\_grid\_step} = 8 & 0.9889 & \code{ido\_dark\_weight} = 0.0 & 0.8694 \\
+    MMU & canny\_hough & 0.9000 & \code{specular\_open} = 1 & 0.9444 & \code{ch\_blur} = 4.5 & 0.8583 \\
+    IITD & a1 & 0.9899 & \code{iris\_blur} = 3.0 & 0.9899 & \code{hough\_param1} = 150 & 0.9419 \\
+    IITD & ido & 0.9844 & \code{ido\_grid\_step} = 8 & 0.9927 & \code{work\_width} = 480 & 0.8143 \\
+    IITD & canny\_hough & 0.6524 & \code{ch\_vertical} = 0.0 & 0.7811 & \code{canny\_pct} = 90 & 0.3737 \\
+    IITD & gmm & 0.9899 & \code{gmm\_threshold} = 0.7 & 0.9944 & \code{gmm\_components} = 2 & 0.9760 \\
+    Interval & a1 & 0.9858 & \code{specular\_open} = 15 & 0.9929 & \code{pupil\_blur} = 3.0 & 0.9706 \\
+    Interval & ido & 0.8908 & \code{specular\_open} = 15 & 0.9672 & \code{ido\_grid\_step} = 2 & 0.7262 \\
+    Interval & canny\_hough & 0.8006 & \code{canny\_pct} = 70 & 0.8452 & \code{canny\_pct} = 90 & 0.4865 \\
+    Interval & gmm & 0.9943 & \code{work\_width} = 240 & 0.9948 & \code{iris\_ratio} = (2.0, 4.0) & 0.9858 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{itemize}
+  \item \code{gmm} is the most stable segmenter: every change on Thousand stays between 0.9428 and 0.9701.
+  \item \code{ido} depends strongly on its settings, and the best value changes with the dataset. Removing its dark-interior term raises Thousand from 0.8734 to 0.9421 but lowers MMU from 0.9861 to 0.8694.
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Removing gallery images that fail QC (k-fold rank-1).}
+  \label{tab:a3qcfilter}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \shortstack[l]{\textbf{Gallery}\\\textbf{filter}} & \shortstack[r]{\textbf{Thousand}\\\textbf{(gmm)}} & \textbf{MMU (ido)} & \textbf{IITD (gmm)} & \shortstack[r]{\textbf{Interval}\\\textbf{(gmm)}} \\
+    \midrule
+    No filter (default) & 0.9657 & 0.9861 & 0.9899 & 0.9943 \\
+    Drop failures, default thresholds & 0.9593 & 0.9722 & 0.9877 & 0.9934 \\
+    Drop failures, relaxed & 0.9619 & 0.9722 & 0.9883 & 0.9924 \\
+    Drop failures, strict & 0.9526 & 0.9722 & 0.9877 & 0.9924 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+Filtering the gallery lowers rank-1 on all four datasets, so all images are kept.
+
+\subsection{Normalization, enhancement and masks}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Normalization, CLAHE and mask settings (k-fold rank-1), with the Hamming feature of each dataset and with SIFT.}
+  \label{tab:a3norm}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \footnotesize
+  \begin{tabular}{@{}llrrrrrrrr@{}}
+    \toprule
+    \textbf{Setting} & \textbf{Value} & \shortstack[r]{\textbf{Thousand}\\\textbf{Hamming}} & \textbf{Thousand SIFT} & \textbf{MMU Hamming} & \textbf{MMU SIFT} & \textbf{IITD Hamming} & \textbf{IITD SIFT} & \shortstack[r]{\textbf{Interval}\\\textbf{Hamming}} & \textbf{Interval SIFT} \\
+    \midrule
+    default & CLAHE, all masks & 0.9657 & 0.8853 & 0.9861 & 0.9611 & 0.9899 & 0.9961 & 0.9943 & 0.9919 \\
+    strip size & (32, 256) & 0.9603 & 0.9068 & 0.9778 & 0.9778 & 0.9894 & 0.9960 & 0.9896 & 0.9943 \\
+    strip size & (32, 512) & 0.9635 & 0.8629 & 0.9778 & 0.9611 & 0.9888 & 0.9938 & 0.9915 & 0.9938 \\
+    strip size & (64, 256) & 0.9596 & 0.8922 & 0.9778 & 0.9694 & 0.9882 & 0.9944 & 0.9929 & 0.9953 \\
+    strip size & (128, 512) & 0.9650 & 0.8629 & 0.9778 & 0.9611 & 0.9899 & 0.9927 & 0.9948 & 0.9877 \\
+    radial range & (0.0, 1.0) & 0.9679 & 0.9092 & 0.9806 & 0.9778 & 0.9905 & 0.9955 & 0.9938 & 0.9972 \\
+    radial range & (0.2, 0.85) & 0.9603 & 0.8436 & 0.9778 & 0.9500 & 0.9882 & 0.9938 & 0.9943 & 0.9777 \\
+    radial range & (0.05, 0.75) & 0.9701 & 0.8448 & 0.9778 & 0.9556 & 0.9899 & 0.9961 & 0.9943 & 0.9948 \\
+    enhancement & none & 0.9692 & 0.8288 & 0.9833 & 0.9444 & 0.9910 & 0.9955 & 0.9948 & 0.9919 \\
+    enhancement & hist & 0.9699 & 0.8884 & 0.9861 & 0.9861 & 0.9899 & 0.9949 & 0.9934 & 0.9948 \\
+    CLAHE clip & 1.0 & 0.9654 & 0.8828 & 0.9778 & 0.9667 & 0.9905 & 0.9955 & 0.9943 & 0.9938 \\
+    CLAHE clip & 4.0 & 0.9659 & 0.8826 & 0.9778 & 0.9694 & 0.9905 & 0.9955 & 0.9933 & 0.9910 \\
+    CLAHE clip & 8.0 & 0.9663 & 0.9010 & 0.9806 & 0.9778 & 0.9894 & 0.9955 & 0.9943 & 0.9953 \\
+    CLAHE tiles & (8, 2) & 0.9676 & 0.9098 & 0.9806 & 0.9750 & 0.9905 & 0.9949 & 0.9943 & 0.9943 \\
+    CLAHE tiles & (8, 8) & 0.9677 & 0.8818 & 0.9833 & 0.9667 & 0.9899 & 0.9955 & 0.9943 & 0.9905 \\
+    CLAHE tiles & (32, 8) & 0.9631 & 0.8103 & 0.9806 & 0.9361 & 0.9877 & 0.9944 & 0.9952 & 0.9914 \\
+    specular mask & off & 0.9658 & 0.8848 & 0.9833 & 0.9611 & 0.9894 & 0.9949 & 0.9948 & 0.9905 \\
+    eyelash mask & off & 0.9654 & 0.8865 & 0.9806 & 0.9611 & 0.9883 & 0.9955 & 0.9948 & 0.9919 \\
+    eyelid mask & off & 0.9642 & 0.9052 & 0.9750 & 0.9500 & 0.9894 & 0.9960 & 0.9943 & 0.9715 \\
+    all noise masks & off & 0.9652 & 0.9050 & 0.9750 & 0.9417 & 0.9882 & 0.9949 & 0.9948 & 0.9663 \\
+    specular threshold & 210 & 0.9648 & 0.8859 & 0.9833 & 0.9611 & 0.9899 & 0.9961 & 0.9900 & 0.9910 \\
+    specular threshold & 250 & 0.9658 & 0.8849 & 0.9833 & 0.9611 & 0.9899 & 0.9961 & 0.9948 & 0.9915 \\
+    specular dilation & 1 & 0.9641 & 0.8856 & 0.9861 & 0.9611 & 0.9894 & 0.9961 & 0.9948 & 0.9910 \\
+    specular dilation & 9 & 0.9654 & 0.8859 & 0.9833 & 0.9611 & 0.9899 & 0.9961 & 0.9938 & 0.9919 \\
+    eyelash ratio & 0.25 & 0.9656 & 0.8867 & 0.9806 & 0.9611 & 0.9899 & 0.9949 & 0.9943 & 0.9919 \\
+    eyelash ratio & 0.55 & 0.9679 & 0.8837 & 0.9833 & 0.9611 & 0.9894 & 0.9944 & 0.9943 & 0.9943 \\
+    eyelash dilation & 1 & 0.9656 & 0.8852 & 0.9833 & 0.9611 & 0.9899 & 0.9966 & 0.9948 & 0.9915 \\
+    eyelash dilation & 7 & 0.9661 & 0.8857 & 0.9861 & 0.9611 & 0.9888 & 0.9961 & 0.9943 & 0.9924 \\
+    excluded sectors & upper 240--300 & 0.9657 & 0.8923 & 0.9778 & 0.9667 & 0.9888 & 0.9960 & 0.9938 & 0.9877 \\
+    excluded sectors & upper 210--330 & 0.9648 & 0.8745 & 0.9778 & 0.9667 & 0.9894 & 0.9955 & 0.9938 & 0.9934 \\
+    excluded sectors & upper and lower & 0.9580 & 0.8743 & 0.9750 & 0.9583 & 0.9877 & 0.9938 & 0.9938 & 0.9910 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_ablation_normalization.png}{\textwidth}{Normalization settings on Thousand.}{fig:a3norm}
+
+\begin{itemize}
+  \item Hamming matching is robust: on Thousand it stays between 0.9580 and 0.9701, with the best value for radial range 0.05--0.75.
+  \item \textbf{CLAHE is not needed for the codes} (0.9692 without, 0.9657 with), but SIFT needs it on Thousand (0.8288 without, 0.8853 with).
+  \item Noise masks matter little for the codes. For SIFT their effect depends on the dataset.
+\end{itemize}
+
+\subsection{CNN decision stage}
+
+The CNN of paper~9 is trained from scratch on the strips of each segmenter.
+
+\begin{table}[htbp]
+  \centering
+  \caption{CNN results. The test column uses one model retrained on all training images.}
+  \label{tab:a3cnn}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lllrrrr@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Segmenter} & \shortstack[l]{\textbf{Rank-1 of}\\\textbf{each fold}} & \textbf{k-fold rank-1} & \textbf{k-fold EER} & \textbf{Test rank-1} & \textbf{Test EER} \\
+    \midrule
+    Thousand & a1 & 0.825, 0.001, 0.752, 0.812 & 0.5974 $\pm$ 0.3454 & 0.1775 & 0.7845 & 0.0760 \\
+    Thousand & ido & 0.765, 0.848, 0.759, 0.764 & 0.7842 $\pm$ 0.0368 & 0.0616 & 0.8485 & 0.0531 \\
+    Thousand & canny\_hough & 0.357, 0.369, 0.364, 0.001 & 0.2730 $\pm$ 0.1570 & 0.2144 & 0.4978 & 0.1050 \\
+    Thousand & gmm & 0.860, 0.940, 0.874, 0.888 & 0.8904 $\pm$ 0.0303 & 0.0255 & 0.8802 & 0.0232 \\
+    MMU & a1 & 0.411, 0.078, 0.322, 0.367 & 0.2944 $\pm$ 0.1290 & 0.2348 & 0.1444 & 0.2982 \\
+    MMU & ido & 0.044, 0.278, 0.244, 0.100 & 0.1667 $\pm$ 0.0972 & 0.2813 & 0.1667 & 0.1941 \\
+    MMU & canny\_hough & 0.089, 0.222, 0.133, 0.067 & 0.1278 $\pm$ 0.0596 & 0.3039 & 0.0667 & 0.3163 \\
+    MMU & gmm \textsuperscript{\dag} & 0.067, 0.322, 0.322, 0.200 & 0.2278 $\pm$ 0.1056 & 0.2743 & 0.2667 & 0.1731 \\
+    IITD & a1 & 0.876, 0.899, 0.823 & 0.8660 $\pm$ 0.0316 & 0.0337 & 0.9665 & 0.0160 \\
+    IITD & ido & 0.015, 0.833, 0.835 & 0.5612 $\pm$ 0.3862 & 0.1411 & 0.9665 & 0.0206 \\
+    IITD & canny\_hough & 0.412, 0.474, 0.019 & 0.3016 $\pm$ 0.2015 & 0.2154 & 0.6987 & 0.0900 \\
+    IITD & gmm & 0.891, 0.895, 0.230 & 0.6721 $\pm$ 0.3127 & 0.0732 & 0.9710 & 0.0114 \\
+    Interval & a1 & 0.851, 0.826, 0.836 & 0.8377 $\pm$ 0.0103 & 0.0492 & 0.9644 & 0.0308 \\
+    Interval & ido & 0.741, 0.737, 0.719 & 0.7323 $\pm$ 0.0098 & 0.0855 & 0.8775 & 0.0525 \\
+    Interval & canny\_hough & 0.614, 0.643, 0.659 & 0.6383 $\pm$ 0.0186 & 0.1091 & 0.7973 & 0.0727 \\
+    Interval & gmm & 0.916, 0.891, 0.900 & 0.9023 $\pm$ 0.0101 & 0.0377 & 0.9866 & 0.0158 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_cnn_curves.png}{\textwidth}{CNN validation curves on Thousand.}{fig:a3cnn}
+
+\begin{itemize}
+  \item The CNN is below the best Hamming or SIFT result on every dataset. Its best test scores are 0.8802 (Thousand), 0.9710 (IITD) and 0.9866 (Interval), all with \code{gmm}.
+  \item \textbf{Several folds failed to train.} Four stopped after 21--33 epochs below 0.02, and a fifth only reached 0.230. They explain the large standard deviations and make the k-fold ranking unreliable where they occur.
+  \item On MMU the current settings do not work (all below 0.30). An earlier run with batch size 64 on \code{ido} strips reached 0.7500 in k-fold and 0.8667 on the test set.
+\end{itemize}
+
+\subsection{Summary of the studies}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Best k-fold configuration found by each study.}
+  \label{tab:a3summary}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}L{3cm}L{4.1cm}L{3.9cm}L{3.4cm}L{3.4cm}@{}}
+    \toprule
+    \textbf{Study} & \textbf{Thousand} & \textbf{MMU} & \textbf{IITD} & \textbf{Interval} \\
+    \midrule
+    Segmenter $\times$ feature & 0.9657 (gmm + log-Gabor + 2-D Gabor + DCT) & 0.9861 (ido + log-Gabor + 2-D Gabor) & 0.9961 (gmm + SIFT) & 0.9943 (gmm + 2-D Gabor + DCT) \\
+    Reference ablation & 0.9661 (gmm + log-Gabor + 2-D Gabor + DCT) & 0.9861 (ido + log-Gabor + 2-D Gabor) & 0.9905 (gmm + 1-D log-Gabor) & 0.9948 (gmm + DCT) \\
+    Matcher, every segmenter & 0.9661 (gmm + log-Gabor + 2-D Gabor + DCT) & 0.9861 (ido + log-Gabor + 2-D Gabor) & 0.9905 (gmm + 1-D log-Gabor) & 0.9948 (gmm + DCT) \\
+    SIFT & 0.9596 (gmm + SIFT) & 0.9889 (ido + SIFT) & 0.9961 (gmm + SIFT) & 0.9962 (gmm + SIFT) \\
+    Encoders & 0.9704 (gmm + log-Gabor + 2-D Gabor + DCT) & 0.9889 (ido + log-Gabor + 2-D Gabor) & 0.9916 (gmm + 1-D log-Gabor) & 0.9948 (gmm + DCT) \\
+    Segmentation and QC & 0.9701 (gmm + log-Gabor + 2-D Gabor + DCT) & 0.9889 (ido + log-Gabor + 2-D Gabor) & 0.9972 (gmm + SIFT) & 0.9948 (gmm + DCT) \\
+    Normalization & 0.9701 (gmm + log-Gabor + 2-D Gabor + DCT) & 0.9861 (ido + log-Gabor + 2-D Gabor) & 0.9966 (gmm + SIFT) & 0.9972 (gmm + SIFT) \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+On the best segmenter, all this tuning adds little beyond the default grid: +0.005 on Thousand, +0.003 on MMU and Interval, and +0.001 on IITD.
+
+\section{Test results}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Configuration selected by k-fold on each dataset, evaluated on its test set.}
+  \label{tab:a3test}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrL{6cm}rlrl@{}}
+    \toprule
+    \textbf{Dataset} & \textbf{Eyes} & \shortstack[l]{\textbf{Selected by}\\\textbf{k-fold}} & \textbf{k-fold rank-1} & \shortstack[r]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Test EER} & \textbf{Errors} \\
+    \midrule
+    CASIA-Iris-Thousand & 2,000 & gmm + log-Gabor + 2-D Gabor + DCT (encoder study) & 0.9704 & \textbf{0.9795} [0.9746, 0.9835] & 0.0130 & 82 / 4,000 \\
+    MMU & 90 & ido + log-Gabor + 2-D Gabor (encoder study) & 0.9889 & \textbf{0.9889} [0.9397, 0.9980] & 0.0057 & 1 / 90 \\
+    IITD & 435 & gmm + SIFT (segmentation study) & 0.9972 & \textbf{0.9978} [0.9875, 0.9996] & 0.0000 & 1 / 448 \\
+    CASIA-Iris-Interval & 349 & gmm + SIFT (normalization study) & 0.9972 & \textbf{1.0000} [0.9915, 1.0000] & 0.0000 & 0 / 449 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\fig{a3_curves_thousand.png}{\textwidth}{Approach 3 on the Thousand test set.}{fig:a3curves}
+
+On Thousand, the selected configuration has the best test rank-1 of all 21 scored configurations. Its lead over the default settings (0.9758) is within the confidence intervals. On the three smaller datasets the leading configurations
+differ by a few probes at most, so their order is not meaningful. The complete test tables are in \cref{app:tests}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Errors of the selected configurations by QC status.}
+  \label{tab:a3errors}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    \textbf{Dataset} & \shortstack[r]{\textbf{Rank-1,}\\\textbf{probes that}\\\textbf{pass QC}\\\textbf{(errors /}\\\textbf{probes)}} & \shortstack[r]{\textbf{Rank-1,}\\\textbf{probes that}\\\textbf{fail QC}\\\textbf{(errors /}\\\textbf{probes)}} \\
+    \midrule
+    CASIA-Iris-Thousand & 0.9885 (44 / 3,841) & 0.7610 (38 / 159) \\
+    MMU & 1.0000 (0 / 87) & 0.6667 (1 / 3) \\
+    IITD & 0.9976 (1 / 414) & 1.0000 (0 / 34) \\
+    CASIA-Iris-Interval & 1.0000 (0 / 421) & 1.0000 (0 / 28) \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+On Thousand, the 159 probes that fail QC are 4\% of the probes but cause 38 of the 82 errors. Segmentation remains a main weakness even in the best system.
+
+\fig{a3_errors_thousand.png}{0.9\textwidth}{Six misidentified Thousand probes: the probe strip, the predicted eye and the true eye.}{fig:a3errors}
+
+\section{Comparison with the reproduced papers}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Reported results and our results. Datasets, splits and metrics differ, so this is context and not a strict reproduction.}
+  \label{tab:a3papers}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}L{2.4cm}L{4.2cm}L{4.2cm}L{6.2cm}@{}}
+    \toprule
+    \textbf{Paper} & \textbf{Pipeline} & \textbf{Reported} & \textbf{This notebook} \\
+    \midrule
+    1. Aiyeniko et al. & IDO + rubber sheet + 1-D log-Gabor + 2-D Gabor fusion + Hamming & Accuracy 97.22\% (CASIA, fusion) & k-fold rank-1: Thousand 87.25\%, Interval 89.08\%, IITD 98.38\%; MMU test 98.89\% \\
+    1. Aiyeniko et al. & IDO + rubber sheet + SIFT & lowest FAR of the four features (CASIA) & Thousand k-fold 79.16\%; test: Interval 95.77\%, IITD 100.00\%, MMU 97.78\% (tuned SIFT: 100.00\%) \\
+    9. Farouk et al. & Canny + Hough + log-Gabor template + Hamming & HD 94.88\% (CASIA-Interval) & k-fold rank-1: Interval 79.87\%, Thousand 44.14\%, IITD 65.24\%, MMU 90.00\% \\
+    9. Farouk et al. & Canny + Hough + CNN & CNN 91.56\% / 96.56\% / 98.01\% (Interval / IITD / MMU) & test rank-1 with \code{canny\_hough}: 79.73\% / 69.87\% / 6.67\%; with \code{gmm}: 98.66\% / 97.10\% / 26.67\% \textsuperscript{\dag} \\
+    15. Li et al. & Faster R-CNN + GMM pupil + MIGREP limbus & both boundaries q $\geq$ 0.9: 95.49\% (Thousand) & both q $\geq$ 0.9: 1.46\% on I-SOCIAL-DB \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+With the segmentation of paper~9, our CNN stays below the reported accuracy on all three datasets. Replacing only the segmenter by \code{gmm} brings it above the reported figures on Interval and IITD, under a different protocol.
+
+% =============================================================================
+\chapter{Ablation study: synthesis}\label{ch:ablation}
+
+The three approaches were ablated separately. \Cref{tab:synthesis} brings the factors together, and the sections below draw the common lessons.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Main factors studied and their effect on k-fold rank-1. Values within a row share the same dataset and setup; rows are not comparable with each other.}
+  \label{tab:synthesis}
+  \begin{adjustbox}{max width=\textwidth}
+  \footnotesize
+  \begin{tabular}{@{}lL{3.8cm}L{5.2cm}L{6.6cm}@{}}
+    \toprule
+    \textbf{Approach} & \textbf{Factor} & \textbf{Kept or best value} & \textbf{Effect on rank-1} \\
+    \midrule
+    1 (Thousand) & Backbone (6) & DenseNet-121 & 0.503 (VGG-16) to 0.738, best classifier each \\
+     & Tap layers & Default (several mid-level layers) & 0.578 (last only) to 0.674 \\
+     & Pooling & Average & 0.656 (average + max) to 0.674 \\
+     & Input size & $64\times512$ & 0.643 ($192\times768$) to 0.679 \\
+     & Whitening, PCA 512 & On & 0.648 to 0.729 (\code{nn\_matcher}) \\
+     & CLAHE & Off is better & 0.785 to 0.815 (MLP) \\
+     & Noise masks & Off is better & 0.785 to 0.816 (MLP) \\
+    \midrule
+    2 (IITD, 100) & Pretraining & ImageNet ResNet-50 & 0.203 (best from scratch) to 0.9725 \\
+     & Fine-tuning depth & Whole network & 0.400 (output layer only) to 0.9725 \\
+     & Output activation & ArcFace or sparsemax & 0.9725 (softmax) to 0.985 \\
+     & Learning rate & $5\times10^{-4}$ & 0.950 ($10^{-4}$) to 0.985 \\
+     & Augmentation & Stronger & 0.9625 (off) to 0.9775 \\
+     & Input mode (ArcFace) & Whole eye & 0.985 (strip) to 1.000 \\
+     & Magnitude pruning & 50\% is free & 0.9725 at 50\%, 0.938 at 80\%, 0.455 at 90\% \\
+    2 (Thousand) & Output activation & Softmax & 0.494 (ArcFace) to 0.850 \\
+    \midrule
+    3 (Thousand) & Segmenter (4) & \code{gmm} & \textbf{0.446 to 0.966} (three-code fusion) \\
+     & Feature (8), with \code{gmm} & Three-code fusion & 0.885 (default SIFT) to 0.966 \\
+     & Rotation shift & 15\textdegree & 0.952 (none) to 0.966 \\
+     & SIFT settings & No ratio test, $\sigma=2.4$, 160 keypoints & 0.885 to 0.960 \\
+     & Encoder settings & Tuned fusion & 0.966 to 0.970 \\
+     & Normalization and masks & Radial range 0.05--0.75 & 0.958 to 0.970 \\
+     & QC filter on the gallery & No filter & 0.953 (strict) to 0.966 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\section{Common lessons}
+
+\begin{enumerate}
+  \item \textbf{Segmentation dominates.} It has the widest range of any factor on Thousand in Approach~3, and QC failures account for a large share of the errors in Approaches~1 and~3.
+  \item \textbf{Choose the right component before tuning it.} Swapping a segmenter, a backbone or pretrained weights changes rank-1 by tenths. Fine tuning of a good configuration changes it by thousandths.
+  \item \textbf{Fusion buys robustness.} Fused codes are more accurate than single codes with \code{gmm} on Thousand, and far less sensitive to their settings.
+  \item \textbf{Image enhancement is not always useful.} CLAHE lowers rank-1 for CNN features and does not help the iris codes; only SIFT benefits from it on Thousand.
+  \item \textbf{Rank-1 and calibration are separate goals.} Label smoothing and 80\% pruning keep a high rank-1 but give a poor ECE.
+  \item \textbf{Small-scale conclusions may not transfer.} ArcFace beats softmax on 100 and 435 IITD eyes, but loses to it on 2,000 Thousand eyes.
+\end{enumerate}
+
+\section{How the ablations were run}
+
+Searches are \textbf{greedy}: a factor is varied, its best value is kept, and the next factor follows. Interactions between factors are therefore only partly explored, and no full factorial search was run. Between 833 and 881 matching configurations were compared per dataset
+in Approach~3, so its best k-fold scores are slightly optimistic, and differences of a few thousandths should not be over-interpreted.
+
+% =============================================================================
+\chapter{Comparison of the three approaches}\label{ch:comparison}
+
+\begin{table}[htbp]
+  \centering
+  \caption{The three approaches side by side.}
+  \label{tab:compare}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}L{3.2cm}L{4.4cm}L{4.4cm}L{4.4cm}@{}}
+    \toprule
+     & \textbf{Approach 1} & \textbf{Approach 2} & \textbf{Approach 3} \\
+    \midrule
+    Who decides identity & separate ML classifier on frozen CNN features & the network's own output & Hamming distance, SIFT voting, or CNN softmax \\
+    Evaluation set & Thousand, 2,000 eyes & IITD, 100 eyes (test); full IITD and Thousand (k-fold) & Thousand, MMU, IITD and Interval (k-fold and test) \\
+    Best Thousand test rank-1 & 0.821 (DenseNet-121 + MLP) & test set not evaluated & \textbf{0.9795} (GMM + fused codes, tuned encoders) \\
+    Best Thousand test EER & 0.039 & test set not evaluated & \textbf{0.0130} (same configuration) \\
+    Thousand k-fold rank-1 & 0.7749 (DenseNet-121 + MLP, final configuration); 0.7989 (tuned MLP) & 0.8496 (ResNet-50 + softmax) & \textbf{0.9704} (GMM + fused codes) \\
+    IITD k-fold rank-1, 435 eyes & 0.9877 (DenseNet-121 + LDA) & 0.9860 (ResNet-50 + ArcFace) & \textbf{0.9972} (GMM + SIFT) \\
+    Interval k-fold rank-1, 349 eyes & 0.9625 (DenseNet-121 + LDA) & not run & \textbf{0.9972} (GMM + SIFT) \\
+    MMU k-fold rank-1, 90 eyes & 0.8833 (DenseNet-121 + LDA) & not run & \textbf{0.9889} (IDO + fused codes) \\
+    Main gain found & DenseNet-121, whitened PCA, MLP; the same backbone is also best on IITD, MMU and Interval k-fold & ImageNet pretraining and full fine-tuning; ArcFace on IITD, softmax on Thousand; whole-eye input on IITD & GMM segmentation, code fusion, and SIFT tuning \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{On Thousand, Approach~3 is clearly best}: test rank-1 0.9795 against 0.821 for Approach~1 on the same 4,000 probes. In k-fold, the order is Approach~3 (0.9704), Approach~2 (0.8496) and Approach~1 (0.7989 with the tuned MLP).
+  \item \textbf{Classical codes already beat frozen CNN features} in rank-1 without the GMM segmenter: the early iris-code baseline of \cref{sec:iriscode} reaches 0.852.
+  \item \textbf{On IITD the gap is small}: k-fold rank-1 is 0.9877, 0.9860 and 0.9972. IITD images are sharp and well framed, so the choice of method matters less.
+  \item Approach~3 has the best k-fold rank-1 on all four near-infrared datasets, but it also compared far more configurations than the others. The test set confirms its lead on Thousand, the only dataset where Approaches~1 and~3 both have test results.
+\end{itemize}
+
+A likely explanation is the amount of data per class. With 6 to 8 training images per eye and 2,000 classes, a learned decision has little to generalise from, whereas an iris code needs no training per identity.
+This is an interpretation: we did not vary the number of images per eye.
+
+% =============================================================================
+\chapter{Limitations}\label{ch:limits}
+
+\begin{itemize}
+  \item \textbf{Different evaluation sets.} The Approach~2 test results use 100 IITD eyes and 100 probes. Its runs on full IITD and Thousand have k-fold results only.
+  \item \textbf{Repeated use of the test set.} In Approach~1, the Thousand test set was scored three times: for the iris-code baseline, for a ResNet-50 baseline and for the final models. In Approach~3, 11 configurations were scored on the Thousand and MMU test sets in an earlier run,
+        before the larger final evaluation. Model selection always used k-fold, but these test sets are not strictly single-use.
+  \item \textbf{Segmentation ground truth.} Only I-SOCIAL-DB has it, and in visible light. On the near-infrared sets, QC is a heuristic, and passing it does not prove that a segmentation is correct.
+  \item \textbf{MMU with GMM.} The boundaries are wrong and must be recomputed before drawing any conclusion.
+  \item \textbf{CNN training in Approach~3.} Several folds stopped before learning, so the CNN path is probably underestimated.
+  \item \textbf{Missing runs.} Random forest and part of the RBF-SVM runs were skipped for lack of resources.
+  \item \textbf{A single split.} All results come from one seeded split.
+  \item \textbf{Closed-set only.} Rejecting unknown eyes, which a deployed system needs, was not evaluated.
+\end{itemize}
+
+% =============================================================================
+\chapter{Conclusion and future work}
+
+This project analysed five iris corpora and compared three families of recognition methods under a common protocol. The strongest system on the largest dataset is not the deepest one: a Gaussian-mixture pupil segmenter followed by fused classical iris codes
+reaches 0.9795 rank-1 and 0.0130 EER on 2,000 eyes. End-to-end networks are excellent on the small, clean IITD subset, provided they are pretrained and fully fine-tuned, but fall behind on Thousand. Frozen CNN features are the weakest option for identification there.
+
+Across all the ablations, the most useful finding is where the performance comes from. Finding the iris correctly matters more than how its texture is described or compared.
+
+\paragraph{Next steps,} in order of expected value:
+\begin{enumerate}
+  \item Improve segmentation on difficult Thousand eyes (glasses, reflections), and annotate a small near-infrared set to measure it properly.
+  \item Correct the GMM segmentation on MMU and rerun the affected rows.
+  \item Feed the \code{gmm} strips to Approaches~1 and~2, to separate the effect of the segmenter from that of the recogniser.
+  \item Evaluate Approach~2 on the Thousand and full IITD test sets, and fix the CNN training schedule of Approach~3.
+  \item Add an open-set protocol and repeat the main results over several seeds.
+\end{enumerate}
+
+% =============================================================================
+\appendix
+\chapter{Complete test results of Approach 3}\label{app:tests}
+
+The configuration selected by k-fold is in bold. The name of a study in parentheses means that the configuration uses the settings found by that study.
+
+\begin{table}[htbp]
+  \centering
+  \caption{CASIA-Iris-Thousand test set (4,000 probes).}
+  \label{tab:testT}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Configuration} & \shortstack[r]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Rank-5} & \textbf{EER} & \textbf{TAR@FAR=1\%} & \textbf{d$'$} \\
+    \midrule
+    \textbf{gmm + log-Gabor + 2-D Gabor + DCT (encoder study)} & 0.9795 [0.9746, 0.9835] & 0.9858 & 0.0130 & 0.9862 & 3.71 \\
+    gmm + log-Gabor + 2-D Gabor + DCT (segmentation study) & 0.9778 [0.9727, 0.9819] & 0.9832 & 0.0145 & 0.9850 & 4.16 \\
+    gmm + log-Gabor + 2-D Gabor + DCT (normalization study) & 0.9775 [0.9724, 0.9817] & 0.9815 & 0.0131 & 0.9852 & 4.21 \\
+    gmm + log-Gabor + 2-D Gabor + DCT (matcher study) & 0.9765 [0.9713, 0.9808] & 0.9810 & 0.0152 & 0.9840 & 4.00 \\
+    gmm + log-Gabor + 2-D Gabor + DCT (reference ablation) & 0.9765 [0.9713, 0.9808] & 0.9808 & 0.0152 & 0.9840 & 4.00 \\
+    gmm + log-Gabor + 2-D Gabor + DCT & 0.9758 [0.9705, 0.9801] & 0.9802 & 0.0137 & 0.9852 & 4.03 \\
+    gmm + log-Gabor + 2-D Gabor & 0.9748 [0.9694, 0.9792] & 0.9790 & 0.0159 & 0.9832 & 4.34 \\
+    gmm + SIFT (SIFT study) & 0.9735 [0.9680, 0.9780] & 0.9815 & 0.0124 & 0.9872 & 2.09 \\
+    gmm + log-Gabor + DCT & 0.9728 [0.9672, 0.9774] & 0.9800 & 0.0139 & 0.9848 & 3.84 \\
+    gmm + 2-D Gabor + DCT & 0.9700 [0.9642, 0.9749] & 0.9765 & 0.0171 & 0.9800 & 3.67 \\
+    gmm + 1-D log-Gabor & 0.9675 [0.9615, 0.9726] & 0.9772 & 0.0155 & 0.9840 & 4.38 \\
+    gmm + 2-D Gabor & 0.9625 [0.9562, 0.9680] & 0.9715 & 0.0208 & 0.9770 & 4.12 \\
+    gmm + DCT & 0.9520 [0.9449, 0.9582] & 0.9668 & 0.0218 & 0.9745 & 2.68 \\
+    gmm + SIFT & 0.9150 [0.9060, 0.9232] & 0.9322 & 0.0363 & 0.9378 & 1.48 \\
+    ido + log-Gabor + 2-D Gabor + DCT & 0.8895 [0.8794, 0.8988] & 0.9065 & 0.0591 & 0.9200 & 2.91 \\
+    gmm + CNN (paper 9) & 0.8802 [0.8698, 0.8899] & 0.9632 & 0.0232 & 0.9590 & 4.15 \\
+    a1 + log-Gabor + 2-D Gabor + DCT & 0.8495 [0.8381, 0.8602] & 0.8770 & 0.0721 & 0.8952 & 2.67 \\
+    ido + CNN (paper 9) & 0.8485 [0.8371, 0.8593] & 0.9208 & 0.0531 & 0.9048 & 3.47 \\
+    a1 + CNN (paper 9) & 0.7845 [0.7715, 0.7970] & 0.8715 & 0.0760 & 0.8495 & 3.03 \\
+    canny\_hough + SIFT & 0.5248 [0.5093, 0.5402] & 0.5585 & 0.1725 & 0.5822 & 0.64 \\
+    canny\_hough + CNN (paper 9) & 0.4978 [0.4823, 0.5132] & 0.6672 & 0.1050 & 0.6842 & 2.27 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+\begin{table}[htbp]
+  \centering
+  \caption{MMU test set (90 probes). One probe is worth 0.011. \textsuperscript{\dag}~Invalid \code{gmm} boundaries.}
+  \label{tab:testM}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Configuration} & \shortstack[r]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Rank-5} & \textbf{EER} & \textbf{TAR@FAR=1\%} & \textbf{d$'$} \\
+    \midrule
+    ido + SIFT (SIFT study) & 1.0000 [0.9591, 1.0000] & 1.0000 & 0.0000 & 1.0000 & 3.19 \\
+    ido + 1-D log-Gabor & 0.9889 [0.9397, 0.9980] & 1.0000 & 0.0057 & 0.9889 & 4.94 \\
+    ido + 2-D Gabor & 0.9889 [0.9397, 0.9980] & 0.9889 & 0.0070 & 0.9889 & 4.53 \\
+    ido + log-Gabor + 2-D Gabor & 0.9889 [0.9397, 0.9980] & 1.0000 & 0.0056 & 0.9889 & 4.83 \\
+    ido + log-Gabor + 2-D Gabor (reference ablation) & 0.9889 [0.9397, 0.9980] & 0.9889 & 0.0057 & 0.9889 & 4.75 \\
+    ido + log-Gabor + 2-D Gabor (normalization study) & 0.9889 [0.9397, 0.9980] & 0.9889 & 0.0057 & 0.9889 & 5.21 \\
+    ido + log-Gabor + DCT & 0.9889 [0.9397, 0.9980] & 1.0000 & 0.0057 & 0.9889 & 4.46 \\
+    ido + log-Gabor + 2-D Gabor + DCT & 0.9889 [0.9397, 0.9980] & 1.0000 & 0.0057 & 0.9889 & 4.57 \\
+    ido + 2-D Gabor + DCT & 0.9889 [0.9397, 0.9980] & 0.9889 & 0.0070 & 0.9889 & 4.18 \\
+    \textbf{ido + log-Gabor + 2-D Gabor (encoder study)} & 0.9889 [0.9397, 0.9980] & 1.0000 & 0.0057 & 0.9889 & 4.40 \\
+    ido + log-Gabor + 2-D Gabor (segmentation study) & 0.9889 [0.9397, 0.9980] & 0.9889 & 0.0056 & 0.9889 & 4.67 \\
+    ido + log-Gabor + 2-D Gabor (matcher study) & 0.9889 [0.9397, 0.9980] & 0.9889 & 0.0057 & 0.9889 & 4.75 \\
+    ido + DCT & 0.9778 [0.9226, 0.9939] & 0.9778 & 0.0240 & 0.9667 & 3.22 \\
+    ido + SIFT & 0.9778 [0.9226, 0.9939] & 0.9889 & 0.0082 & 0.9889 & 2.25 \\
+    gmm + SIFT \textsuperscript{\dag} & 0.9667 [0.9065, 0.9886] & 0.9889 & 0.0126 & 0.9778 & 2.01 \\
+    a1 + 1-D log-Gabor & 0.9222 [0.8481, 0.9618] & 0.9556 & 0.0411 & 0.9556 & 3.97 \\
+    canny\_hough + SIFT & 0.9000 [0.8208, 0.9465] & 0.9222 & 0.0585 & 0.9111 & 1.79 \\
+    gmm + CNN (paper 9) \textsuperscript{\dag} & 0.2667 [0.1862, 0.3662] & 0.6111 & 0.1731 & 0.2111 & 1.85 \\
+    ido + CNN (paper 9) & 0.1667 [0.1037, 0.2569] & 0.4667 & 0.1941 & 0.1222 & 1.49 \\
+    a1 + CNN (paper 9) & 0.1444 [0.0864, 0.2316] & 0.4000 & 0.2982 & 0.1111 & 0.97 \\
+    canny\_hough + CNN (paper 9) & 0.0667 [0.0309, 0.1379] & 0.2778 & 0.3163 & 0.1111 & 0.95 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+\begin{table}[htbp]
+  \centering
+  \caption{IITD test set (448 probes).}
+  \label{tab:testI}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Configuration} & \shortstack[r]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Rank-5} & \textbf{EER} & \textbf{TAR@FAR=1\%} & \textbf{d$'$} \\
+    \midrule
+    gmm + SIFT & 1.0000 [0.9915, 1.0000] & 1.0000 & 0.0000 & 1.0000 & 4.78 \\
+    gmm + SIFT (SIFT study) & 1.0000 [0.9915, 1.0000] & 1.0000 & 0.0000 & 1.0000 & 4.63 \\
+    gmm + SIFT (normalization study) & 1.0000 [0.9915, 1.0000] & 1.0000 & 0.0000 & 1.0000 & 5.01 \\
+    ido + SIFT & 1.0000 [0.9915, 1.0000] & 1.0000 & 0.0005 & 1.0000 & 4.83 \\
+    gmm + 1-D log-Gabor (reference ablation) & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0013 & 0.9978 & 9.64 \\
+    \textbf{gmm + SIFT (segmentation study)} & 0.9978 [0.9875, 0.9996] & 1.0000 & 0.0000 & 1.0000 & 4.91 \\
+    gmm + 1-D log-Gabor (encoder study) & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0013 & 0.9978 & 9.30 \\
+    gmm + log-Gabor + 2-D Gabor & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0013 & 0.9978 & 9.24 \\
+    gmm + 1-D log-Gabor & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0012 & 0.9978 & 8.93 \\
+    a1 + SIFT & 0.9978 [0.9875, 0.9996] & 1.0000 & 0.0001 & 1.0000 & 4.78 \\
+    gmm + 1-D log-Gabor (matcher study) & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0013 & 0.9978 & 9.64 \\
+    gmm + log-Gabor + 2-D Gabor + DCT & 0.9955 [0.9839, 0.9988] & 0.9978 & 0.0012 & 0.9978 & 8.11 \\
+    gmm + log-Gabor + DCT & 0.9955 [0.9839, 0.9988] & 0.9978 & 0.0012 & 0.9978 & 7.38 \\
+    gmm + 2-D Gabor + DCT & 0.9933 [0.9805, 0.9977] & 0.9978 & 0.0015 & 0.9978 & 7.44 \\
+    gmm + 2-D Gabor & 0.9911 [0.9773, 0.9965] & 0.9955 & 0.0032 & 0.9955 & 9.21 \\
+    gmm + DCT & 0.9911 [0.9773, 0.9965] & 0.9911 & 0.0079 & 0.9933 & 5.41 \\
+    gmm + CNN (paper 9) & 0.9710 [0.9510, 0.9830] & 0.9911 & 0.0114 & 0.9844 & 4.55 \\
+    ido + CNN (paper 9) & 0.9665 [0.9455, 0.9796] & 0.9955 & 0.0206 & 0.9263 & 4.01 \\
+    a1 + CNN (paper 9) & 0.9665 [0.9455, 0.9796] & 1.0000 & 0.0160 & 0.9732 & 4.38 \\
+    canny\_hough + SIFT & 0.9397 [0.9137, 0.9583] & 0.9621 & 0.0217 & 0.9665 & 1.85 \\
+    canny\_hough + CNN (paper 9) & 0.6987 [0.6546, 0.7393] & 0.8304 & 0.0900 & 0.6987 & 2.60 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+\begin{table}[htbp]
+  \centering
+  \caption{CASIA-Iris-Interval test set (449 probes).}
+  \label{tab:testV}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Configuration} & \shortstack[r]{\textbf{Test rank-1}\\\textbf{[95\% CI]}} & \textbf{Rank-5} & \textbf{EER} & \textbf{TAR@FAR=1\%} & \textbf{d$'$} \\
+    \midrule
+    \textbf{gmm + SIFT (normalization study)} & 1.0000 [0.9915, 1.0000] & 1.0000 & 0.0000 & 1.0000 & 3.31 \\
+    gmm + log-Gabor + 2-D Gabor & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0011 & 0.9978 & 7.36 \\
+    gmm + SIFT & 0.9978 [0.9875, 0.9996] & 1.0000 & 0.0002 & 1.0000 & 2.69 \\
+    gmm + 2-D Gabor + DCT & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0011 & 0.9978 & 6.52 \\
+    gmm + 2-D Gabor & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0011 & 0.9978 & 7.15 \\
+    gmm + SIFT (SIFT study) & 0.9978 [0.9875, 0.9996] & 1.0000 & 0.0001 & 1.0000 & 3.08 \\
+    gmm + DCT (encoder study) & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0013 & 0.9978 & 5.60 \\
+    gmm + log-Gabor + 2-D Gabor + DCT & 0.9978 [0.9875, 0.9996] & 0.9978 & 0.0011 & 0.9978 & 6.90 \\
+    gmm + DCT (reference ablation) & 0.9955 [0.9839, 0.9988] & 0.9978 & 0.0022 & 0.9955 & 5.12 \\
+    gmm + DCT & 0.9955 [0.9839, 0.9988] & 0.9978 & 0.0022 & 0.9955 & 5.17 \\
+    gmm + 1-D log-Gabor & 0.9955 [0.9839, 0.9988] & 0.9978 & 0.0012 & 0.9978 & 7.05 \\
+    gmm + DCT (matcher study) & 0.9955 [0.9839, 0.9988] & 0.9978 & 0.0022 & 0.9955 & 5.12 \\
+    gmm + log-Gabor + DCT & 0.9955 [0.9839, 0.9988] & 0.9978 & 0.0012 & 0.9978 & 6.46 \\
+    a1 + log-Gabor + 2-D Gabor + DCT & 0.9889 [0.9742, 0.9952] & 0.9889 & 0.0084 & 0.9911 & 5.49 \\
+    gmm + DCT (segmentation study) & 0.9889 [0.9742, 0.9952] & 0.9911 & 0.0074 & 0.9911 & 4.82 \\
+    gmm + CNN (paper 9) & 0.9866 [0.9712, 0.9939] & 1.0000 & 0.0158 & 0.9777 & 4.63 \\
+    a1 + CNN (paper 9) & 0.9644 [0.9429, 0.9779] & 0.9889 & 0.0308 & 0.9332 & 3.80 \\
+    ido + SIFT & 0.9577 [0.9349, 0.9727] & 0.9710 & 0.0256 & 0.9710 & 2.28 \\
+    canny\_hough + SIFT & 0.9220 [0.8935, 0.9434] & 0.9465 & 0.0494 & 0.9376 & 1.77 \\
+    ido + CNN (paper 9) & 0.8775 [0.8439, 0.9047] & 0.9465 & 0.0525 & 0.8619 & 3.30 \\
+    canny\_hough + CNN (paper 9) & 0.7973 [0.7577, 0.8319] & 0.9020 & 0.0727 & 0.7840 & 2.84 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+\chapter{Reproducibility}
+
+Run \code{Phase 1.ipynb} first, since it writes the image catalog, then the approach notebooks. Splits are seeded, and cached files are named by a hash of their settings. The environment is Python~3.11 with NumPy, pandas, OpenCV, scikit-learn and PyTorch.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Main result files, relative to the project folder.}
+  \label{tab:files}
+  \begin{adjustbox}{max width=\textwidth, max totalheight=0.88\textheight}
+  \scriptsize
+  \begin{tabular}{@{}L{8.6cm}L{7cm}@{}}
+    \toprule
+    \textbf{File} & \textbf{Content} \\
+    \midrule
+    \code{phase1\_\allowbreak{}outputs/\allowbreak{}image\_\allowbreak{}catalog.csv} & One row per image (28,615 rows) \\
+    \code{phase1\_\allowbreak{}outputs/\allowbreak{}*.csv}, \code{*.png} & Inventory, class balance, photometry, I-SOCIAL-DB checks and figures \\
+    \code{approach1\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}backbone\_\allowbreak{}comparison\_\allowbreak{}CASIA-Iris-Thousand.csv} & Backbone $\times$ classifier k-fold results \\
+    \code{approach1\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}ablation\_\allowbreak{}CASIA-Iris-Thousand.csv}, \code{ablation\_\allowbreak{}mlp\_\allowbreak{}CASIA-Iris-Thousand.csv}, \code{ablation\_\allowbreak{}extra\_\allowbreak{}CASIA-Iris-Thousand.csv}, \code{ablation\_\allowbreak{}preprocess\_\allowbreak{}CASIA-Iris-Thousand.csv}, \code{tuning\_\allowbreak{}CASIA-Iris-Thousand.csv} & Approach 1 ablation and tuning \\
+    \code{approach1\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}comparison\_\allowbreak{}other\_\allowbreak{}datasets.csv}, \code{missing\_\allowbreak{}classifiers\_\allowbreak{}CASIA-Iris-Thousand.csv} & Approach 1 k-fold on IITD, MMU and CASIA-Iris-Interval, and the missing Thousand classifier rows \\
+    \code{approach1\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}kfold\_\allowbreak{}CASIA-Iris-Thousand\_\allowbreak{}densenet121\_\allowbreak{}771766.csv}, \code{test\_\allowbreak{}CASIA-Iris-Thousand\_\allowbreak{}densenet121\_\allowbreak{}771766.csv} & Final Approach 1 k-fold and test results \\
+    \code{approach2\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}kfold\_\allowbreak{}IITD\_\allowbreak{}6eadd037c5.csv}, \code{test\_\allowbreak{}IITD\_\allowbreak{}6eadd037c5.csv}, \code{test\_\allowbreak{}extra\_\allowbreak{}IITD\_\allowbreak{}6eadd037c5.csv} & Approach 2 k-fold and ablation results, the selected models' test results, and the Bayesian and pruned test results \\
+    \code{approach2\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}kfold\_\allowbreak{}IITD\_\allowbreak{}6eadd037c5\_\allowbreak{}inception299.csv}, \code{kfold\_\allowbreak{}IITD\_\allowbreak{}6eadd037c5\_\allowbreak{}eye.csv}, \code{kfold\_\allowbreak{}IITD\_\allowbreak{}6eadd037c5\_\allowbreak{}crop.csv}, \code{kfold\_\allowbreak{}IITD\_\allowbreak{}d028ffad46.csv}, \code{kfold\_\allowbreak{}CASIA-Iris-Thousand\_\allowbreak{}e0b141399b.csv}, \code{pass\_\allowbreak{}comparison.csv} & Approach 2 k-fold results for Inception-v3, the other input modes, full IITD and CASIA-Iris-Thousand \\
+    \code{approach3\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}grid\_\allowbreak{}*.csv}, \code{kfold\_\allowbreak{}summary\_\allowbreak{}*.csv}, \code{kfold\_\allowbreak{}overview\_\allowbreak{}all\_\allowbreak{}datasets.csv} & Approach 3 segmenter $\times$ feature results, every k-fold configuration, and the best of each study \\
+    \code{approach3\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}ablation\_\allowbreak{}*.csv} & Approach 3 matcher, SIFT, encoder, segmentation and normalization ablations \\
+    \code{approach3\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}cnn\_\allowbreak{}kfold\_\allowbreak{}*.csv}, \code{cnn\_\allowbreak{}by\_\allowbreak{}segmenter\_\allowbreak{}*.csv} & Approach 3 CNN results per fold and per segmenter \\
+    \code{approach3\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}test\_\allowbreak{}all\_\allowbreak{}datasets.csv}, \code{test\_\allowbreak{}selected\_\allowbreak{}all\_\allowbreak{}datasets.csv}, \code{test\_\allowbreak{}errors\_\allowbreak{}all\_\allowbreak{}datasets.csv}, \code{kfold\_\allowbreak{}vs\_\allowbreak{}test\_\allowbreak{}all\_\allowbreak{}datasets.csv} & Approach 3 test results on the four datasets, the selected configurations, errors by QC, and k-fold against test \\
+    \code{approach3\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}segmentation\_\allowbreak{}summary\_\allowbreak{}*.csv}, \code{segmentation\_\allowbreak{}train\_\allowbreak{}summary\_\allowbreak{}*.csv}, \code{isocial\_\allowbreak{}segmentation\_\allowbreak{}summary.csv} & Segmentation quality checks \\
+    \code{approach3\_\allowbreak{}outputs/\allowbreak{}results/\allowbreak{}paper\_\allowbreak{}comparison\_\allowbreak{}*.csv} & Comparison with papers 1, 9 and 15 \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{table}
+
+% =============================================================================
+\begin{thebibliography}{99}
+\addcontentsline{toc}{chapter}{Bibliography}
+\bibitem{aiyeniko} O.~Aiyeniko, Y.~A.~Adekunle, M.~O.~Eze, O.~D.~Alao, S.~Ebiesuwa. Performance Analysis of Feature Extraction and its Fusion Techniques for Iris Recognition System. \emph{Global Journal of Artificial Intelligence}, 2:7, 2020.
+\bibitem{shatat} G.~Abd El-Latif Shatat, A.~Twakol, I.~Yasser, M.~E.~A.~Abu Al Saud. An Efficient Automated Iris Recognition Classification Model Based on Different Convolutional Neural Networks and Transfer Learning. \emph{Mansoura Engineering Journal}, 47(6), 2022.
+\bibitem{latif} S.~Abdul Latif, K.~A.~Sidek, A.~H.~Abdalla Hashim. An Efficient Iris Recognition Technique using CNN and Vision Transformer. \emph{Journal of Advanced Research in Applied Sciences and Engineering Technology}, 34(2):235--245, 2024.
+\bibitem{sallam} A.~Sallam, H.~Al Amery, S.~Al-Qudasi, S.~Al-Ghorbani, T.~H.~Rassem, N.~M.~Makbol. Iris Recognition System Using Convolutional Neural Network.
+\bibitem{liu} G.~Liu, W.~Zhou, L.~Tian, W.~Liu, Y.~Liu, H.~Xu. An Efficient and Accurate Iris Recognition Algorithm Based on a Novel Condensed 2-ch Deep Convolutional Neural Network. \emph{Sensors}, 21:3721, 2021. \href{https://doi.org/10.3390/s21113721}{doi:10.3390/s21113721}
+\bibitem{tounsi} S.~Tounsi, K.~Boukari, A.~Souahi. The impact of collarette region-based convolutional neural network for iris recognition. 2022.
+\bibitem{alrikabi} J.~M.~Alrikabi. A Combination Approach for Iris Recognition Based on Convolutional Neural Networks. \emph{Iraqi Journal for Computers and Informatics}, 52(1), 2026.
+\bibitem{minaee} S.~Minaee, A.~Abdolrashidi. DeepIris: Iris Recognition Using A Deep Learning Approach. Preprint.
+\bibitem{farouk} R.~H.~Farouk, H.~Mohsen, Y.~M.~Abd El-Latif. A Proposed Biometric Technique for Improving Iris Recognition. \emph{International Journal of Computational Intelligence Systems}, 15:79, 2022. \href{https://doi.org/10.1007/s44196-022-00135-z}{doi:10.1007/s44196-022-00135-z}
+\bibitem{azam} M.~S.~Azam, H.~K.~Rana. Iris Recognition using Convolutional Neural Network. \emph{International Journal of Computer Applications}, 175(12), 2020.
+\bibitem{zambrano} J.~E.~Zambrano, D.~P.~Benalcazar, C.~A.~Perez, K.~W.~Bowyer. Iris Recognition Using Low-Level CNN Layers Without Training and Single Matching. \emph{IEEE Access}, 2022. \href{https://doi.org/10.1109/ACCESS.2022.3166910}{doi:10.1109/ACCESS.2022.3166910}
+\bibitem{nguyen} K.~Nguyen, C.~Fookes, A.~Ross, S.~Sridharan. Iris Recognition with Off-the-Shelf CNN Features: A Deep Learning Perspective. \emph{IEEE Access}, 2017. \href{https://doi.org/10.1109/ACCESS.2017.2784352}{doi:10.1109/ACCESS.2017.2784352}
+\bibitem{omran} M.~Omran, E.~N.~AlShemmary. An Iris Recognition System Using Deep convolutional Neural Network. \emph{Journal of Physics: Conference Series}, 1530:012159, 2020. \href{https://doi.org/10.1088/1742-6596/1530/1/012159}{doi:10.1088/1742-6596/1530/1/012159}
+\bibitem{yin} Y.~Yin, S.~He, R.~Zhang, H.~Chang, X.~Han, J.~Zhang. Deep Learning for Iris Recognition: A Review. Preprint, 2023.
+\bibitem{li} Y.-H.~Li, P.-J.~Huang, Y.~Juan. An Efficient and Robust Iris Segmentation Algorithm Using Deep Learning. \emph{Mobile Information Systems}, 2019:4568929, 2019. \href{https://doi.org/10.1155/2019/4568929}{doi:10.1155/2019/4568929}
+\end{thebibliography}
+
+\end{document}
